@@ -4,7 +4,7 @@ import Foundation
 private let arguments = CommandLine.arguments
 
 if arguments.contains("--version") {
-    print("ResSwitch 1.0.13")
+    print("ResSwitch 1.0.14")
     exit(0)
 }
 
@@ -21,10 +21,10 @@ if arguments.contains("--help") || arguments.contains("-h") {
                                        Keep the test display for a while
           ResSwitch --selftest-custom <width> <height> [--1x] [--hold <seconds>]
                                        Create a custom-size test display
-          ResSwitch --selftest-switch  Switch iPad → 4K, then release
+          ResSwitch --selftest-switch  Switch 1080p → 4K, then release
           ResSwitch --version          Print version
 
-        Presets: 720p, 1080p, 2k, 4k, 5k, ipad, mbp15, mbp16, 3440
+        Presets: 1080p, 2k, 4k, 5k, 3440
         """
     )
     exit(0)
@@ -82,7 +82,7 @@ private func runSelfTest(presetID: String, hold: TimeInterval) -> Never {
     guard let preset = Preset.preset(id: presetID) else {
         print(
             "❌ Unknown preset: \(presetID) " +
-            "(use 720p, 1080p, 2k, 4k, 5k, ipad, mbp15, mbp16, or 3440)"
+            "(use 1080p, 2k, 4k, 5k, or 3440)"
         )
         exit(2)
     }

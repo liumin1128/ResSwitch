@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>macOS 菜单栏里的虚拟显示器分辨率切换工具</strong><br>
-  一键创建 720p / 1080p / 2K / 4K / 5K / iPad Pro / MacBook Pro 15″ / MacBook Pro 16″ / 带鱼屏虚拟屏，<br>
+  一键创建 1080p / 2K / 4K / 5K / 带鱼屏虚拟屏，<br>
   或保存任意命名自定义分辨率。不接管物理显示器，不改系统设置，不联网。
 </p>
 
@@ -12,9 +12,9 @@
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-success" alt="Apple Silicon">
 </p>
 
-> A tiny macOS menu bar utility for switching virtual display resolutions — from 720p to 5K, plus named custom sizes.
+> A tiny macOS menu bar utility for switching virtual display resolutions — from 1080p to 5K, plus named custom sizes.
 >
-> **最新版本 1.0.13**：移除全局 `Scale` 菜单；内置预设固定使用推荐模式，自定义项严格按自身保存的 HiDPI 应用。详见 [CHANGELOG](CHANGELOG.md)。
+> **最新版本 1.0.14**：一级菜单精简为 1080p / 2K / 4K / 5K / Ultrawide；720p、iPad Pro、MacBook Pro 预设移除，需要时用自定义分辨率添加。详见 [CHANGELOG](CHANGELOG.md)。
 
 ## 为什么用它
 
@@ -30,9 +30,9 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 
 ## 功能
 
-- **9 个内置预设 + 命名自定义分辨率**：覆盖 720p 到 5K，以及 iPad Pro、MacBook Pro 15″/16″、Ultrawide。
+- **5 个内置预设 + 命名自定义分辨率**：1080p、2K、4K、5K、Ultrawide；其余尺寸用自定义分辨率保存。
 - **自定义分辨率菜单**：`Custom Resolutions` 二级菜单保存名称、客户端像素和 HiDPI；点击即应用，支持编辑和删除。
-- **固定推荐缩放 + 自定义 HiDPI**：4K / 5K / iPad / MacBook Pro 15″ / 16″ 默认 2×，720p / 1080p / 2K / Ultrawide 为 1×；自定义项单独选择 HiDPI。
+- **固定推荐缩放 + 自定义 HiDPI**：4K / 5K 默认 2×，1080p / 2K / Ultrawide 为 1×；自定义项单独选择 HiDPI。
 - **菜单栏常驻**：无 Dock 图标；点击预设即可创建或切换。
 - **安全释放**：退出 App 自动释放；虚拟屏是唯一在线屏时，关闭/退出前会二次确认。
 - **只读诊断**：`--list` 查看当前显示器和模式；`--selftest` / `--selftest-custom` 创建测试屏并自动释放。
@@ -50,26 +50,22 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 
 | 预设 | 客户端像素 | 2× 逻辑尺寸 |
 | --- | ---: | ---: |
-| 720p | 1280×720 | —（1×） |
 | 1080p | 1920×1080 | —（1×） |
 | 2K | 2560×1440 | —（1×） |
 | 4K | 3840×2160 | 1920×1080 |
 | 5K | 5120×2880 | 2560×1440 |
-| iPad Pro 2018 | 2732×2048 | 1366×1024 |
-| MacBook Pro 15″ | 2880×1800 | 1440×900 |
-| MacBook Pro 16″ | 3456×2234 | 1728×1117 |
 | Ultrawide | 3440×1440 | —（1×） |
 | 自定义（命名保存） | 1024–7680 × 720–4320 | 1024×720 起（像素需 ≥2048×1440） |
 
-`MacBook Pro 15″` 预设的 2× 逻辑尺寸正好是 15 英寸面板的默认观感 1440×900。远程端是 2880×1800 的 MacBook Pro 时选它，画面 1:1，UI 大小也正常。
+需要 720p、iPad Pro（2732×2048）、MacBook Pro 15″（2880×1800）或 MacBook Pro 16″（3456×2234）时，在 `Custom Resolutions › New Custom Resolution…` 里保存为命名项；2× 的尺寸填写对应客户端像素并勾选 HiDPI。
 
-4K / 5K / iPad / MacBook Pro 面板的 1× 变体可以保存为自定义分辨率（例如 `4K 1× · 3840×2160 · 不勾 HiDPI`）。4K 2× 还可以在「系统设置 › 显示器」里调整为 1680×945、1600×900、1440×810、1280×720 等 2× 观感尺寸。
+4K / 5K 的 1× 变体也可以保存为自定义分辨率（例如 `4K 1× · 3840×2160 · 不勾 HiDPI`）。4K 2× 还可以在「系统设置 › 显示器」里调整为 1680×945、1600×900、1440×810、1280×720 等 2× 观感尺寸。
 
 > ResSwitch 匹配的是“客户端像素”：远程端按表中的像素推流时，画面刚好铺满。
 
 ## 安装
 
-1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.13.zip`
+1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.14.zip`
 2. 解压，把 `ResSwitch.app` 拖进「应用程序」
 3. 双击打开
 
@@ -87,7 +83,7 @@ App 使用 ad-hoc 签名，没有经过 Apple 公证。首次打开若提示“�
 ## 使用
 
 1. 打开 ResSwitch，菜单栏会出现一个显示器图标。
-2. 点图标，选择内置预设；或打开 `Custom Resolutions` 二级菜单，点击已保存的自定义分辨率。2880×1800 的 15 英寸 MacBook Pro 客户端直接选 `MacBook Pro 15″`。
+2. 点图标，选择内置预设；或打开 `Custom Resolutions` 二级菜单，点击已保存的自定义分辨率。2880×1800 的 15 英寸 MacBook Pro 客户端先在自定义里保存 `2880×1800 + HiDPI`。
 3. 点 `New Custom Resolution…` 可新建：填写名称、客户端像素宽高，按需勾选 `HiDPI (2×)`。
 4. 等待 2–4 秒，虚拟屏创建完成，当前预设或自定义分辨率打勾。
 5. 再点其他预设即可切换；`Edit Custom Resolution` / `Remove Custom Resolution` 可修改或删除已保存项；点 `Close Virtual Display` 释放。
@@ -101,14 +97,10 @@ App 使用 ad-hoc 签名，没有经过 Apple 公证。首次打开若提示“�
 ```text
 On · 15-inch MacBook Pro · 2880×1800
 ────────────────────────
-    720p · 1280×720
     1080p · 1920×1080
     2K · 2560×1440
     4K · 3840×2160
     5K · 5120×2880
-    iPad Pro 2018 · 2732×2048
-    MacBook Pro 15″ · 2880×1800
-    MacBook Pro 16″ · 3456×2234
     Ultrawide · 3440×1440
 Custom Resolutions  ▸
   ✓ 15-inch MacBook Pro · 2880×1800 · HiDPI
@@ -151,7 +143,6 @@ ResSwitch 创建的是标准 macOS 虚拟显示器。远程工具（如 UU 远�
 ```text
 ResSwitch · 1080p
 ResSwitch · 4K
-ResSwitch · MacBook Pro 15″
 ResSwitch · 15-inch MacBook Pro
 ```
 
@@ -164,7 +155,7 @@ ResSwitch · 15-inch MacBook Pro
 ```bash
 ./ResSwitch.app/Contents/MacOS/ResSwitch --version
 ./ResSwitch.app/Contents/MacOS/ResSwitch --list
-./ResSwitch.app/Contents/MacOS/ResSwitch --selftest mbp15
+./ResSwitch.app/Contents/MacOS/ResSwitch --selftest 4k
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800 --1x
 ```
@@ -183,7 +174,7 @@ ResSwitch · 15-inch MacBook Pro
 
 ```text
 dist/ResSwitch.app
-dist/ResSwitch-1.0.13.zip
+dist/ResSwitch-1.0.14.zip
 ```
 
 ## 已知限制
@@ -191,7 +182,7 @@ dist/ResSwitch-1.0.13.zip
 - 依赖 macOS 私有 `CGVirtualDisplay` 接口，未来系统更新可能失效；
 - 切换是“新建目标屏 → 等待稳定 → 释放旧屏”，会有一次显示拓扑变化；
 - 每块虚拟屏只创建一个主模式；连续快速切换会排队或提示“正在切换”；
-- 4K / 5K / iPad / MacBook Pro 面板的 1× 变体需要用自定义分辨率保存，内置预设不再提供全局 1× 切换；
+- 4K / 5K 的 1× 变体需要用自定义分辨率保存，内置预设不再提供全局 1× 切换；
 - 不处理睡眠唤醒后的自动恢复，唤醒后重新点一次预设即可；
 - **无头部署风险**：如果这台 Mac 没有物理屏，ResSwitch 的虚拟屏就是唯一屏幕。退出/关闭后系统将没有画面，请确保有物理屏、远程工具自身虚拟屏或 SSH 等恢复手段。
 

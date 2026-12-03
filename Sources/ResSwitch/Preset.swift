@@ -8,8 +8,8 @@ enum ScaleMode: String {
     /// physical monitor running at 1x.
     case pointPerfect
 
-    /// 2x rendering for the presets that benefit from it (4K, iPad, the
-    /// MacBook Pro panels). The framebuffer is still the full client pixel
+    /// 2x rendering for presets/definitions that benefit from it (4K, 5K,
+    /// custom HiDPI sizes). The framebuffer is still the full client pixel
     /// size (1:1), but the logical desktop is half the pixel size, so UI is
     /// native-sized.
     case hiDPI
@@ -47,9 +47,9 @@ struct Preset: Identifiable, Hashable {
     /// which derive it from `supportsHiDPI`.
     var fixedScaleMode: ScaleMode? = nil
 
-    /// The scale this preset always uses. Built-in 4K/5K/iPad/MacBook Pro
-    /// presets default to 2×; 720p/1080p/2K/Ultrawide default to 1×. Saved
-    /// custom definitions carry their own saved scale.
+    /// The scale this preset always uses. Built-in 4K/5K presets default to
+    /// 2×; 1080p/2K/Ultrawide default to 1×. Saved custom definitions carry
+    /// their own saved scale.
     var scaleMode: ScaleMode {
         fixedScaleMode ?? (supportsHiDPI ? .hiDPI : .pointPerfect)
     }
@@ -92,8 +92,8 @@ struct Preset: Identifiable, Hashable {
     /// 163 PPI panel instead: if macOS does bring them up at half size first,
     /// that mode is still ~81 DPI, above the ~72 DPI activation floor, and the
     /// requested 1× mode is applied explicitly afterwards. HiDPI mode declares
-    /// the preset's real density (27" 4K/5K, 12.9" iPad) so macOS picks the
-    /// intended 2x mode. A minimum area of 200 cm² avoids a macOS 26
+    /// the preset's real density (27" 4K/5K) so macOS picks the intended 2x
+    /// mode. A minimum area of 200 cm² avoids a macOS 26
     /// online-detection quirk.
     func sizeInMillimeters() -> CGSize {
         let ppi = usesHiDPI ? hiDPIPixelsPerInch : pointPerfectPixelsPerInch
@@ -126,8 +126,6 @@ struct Preset: Identifiable, Hashable {
     }
 
     static let all: [Preset] = [
-        // 1280×720, 1x — lowest resolution option
-        Preset(id: "720p", name: "720p", width: 1280, height: 720, supportsHiDPI: false, hiDPIPixelsPerInch: 110),
         // 1920×1080, 1x — default
         Preset(id: "1080p", name: "1080p", width: 1920, height: 1080, supportsHiDPI: false, hiDPIPixelsPerInch: 110),
         // 27" 2560×1440, 1x
@@ -149,28 +147,11 @@ struct Preset: Identifiable, Hashable {
         ),
         // 27" 5120×2880; 2x mode looks like 2560×1440
         Preset(id: "5k", name: "5K", width: 5120, height: 2880, supportsHiDPI: true, hiDPIPixelsPerInch: 218),
-        // iPad Pro 12.9" 2018; 2x mode looks like 1366×1024
-        Preset(id: "ipad", name: "iPad Pro 2018", width: 2732, height: 2048, supportsHiDPI: true, hiDPIPixelsPerInch: 264),
-        // MacBook Pro 15" 2016–2019; 2880×1800 native, 2x mode looks like
-        // 1440×900, which is the panel's default "looks like" size. This is
-        // the preset a 15" MacBook Pro remote client needs for 1:1 pixels,
-        // because 1x would make the UI tiny on a ~220 PPI panel.
-        Preset(
-            id: "mbp15",
-            name: "MacBook Pro 15″",
-            width: 2880,
-            height: 1800,
-            supportsHiDPI: true,
-            hiDPIPixelsPerInch: 220.5
-        ),
-        // MacBook Pro 16" 2021 (M1 Pro/Max); 2x mode looks like 1728×1117
-        Preset(id: "mbp16", name: "MacBook Pro 16″", width: 3456, height: 2234, supportsHiDPI: true, hiDPIPixelsPerInch: 254),
         // 34" 3440×1440, 1x
         Preset(id: "3440", name: "Ultrawide", width: 3440, height: 1440, supportsHiDPI: false, hiDPIPixelsPerInch: 110)
     ]
 
-    /// The default preset is 1080p even though 720p is listed first as the
-    /// lowest-resolution option.
+    /// 1080p is the default preset.
     static let `default` = preset(id: "1080p")!
 
     static let customID = "custom"

@@ -8,8 +8,8 @@ import Foundation
 /// produces a crisp 2880×1800 image with a native-sized 1440×900 desktop.
 ///
 /// The floor is 1024×720 logical. That is also the 1× pixel floor: it keeps the
-/// classic 1024-pixel macOS desktop minimum and matches the lowest built-in
-/// preset (720p). 2× keeps the same logical floor, so its pixel floor is
+/// classic 1024-pixel macOS desktop minimum and allows 720p / 1024×768 to be
+/// saved as custom sizes. 2× keeps the same logical floor, so its pixel floor is
 /// 2048×1440. This allows both 1024×768 and 1280×720 at 1× while rejecting
 /// narrower or shorter modes such as 1024×600 and 800×600, where the desktop
 /// UI and the menu bar stop fitting reliably. A virtual display that is the

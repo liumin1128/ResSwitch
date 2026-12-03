@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.14 — 2026-12-04
+
+- 一级菜单精简为 **1080p / 2K / 4K / 5K / Ultrawide**。
+- 移除 **720p / iPad Pro 2018 / MacBook Pro 15″ / MacBook Pro 16″** 内置预设；需要时在 `Custom Resolutions › New Custom Resolution…` 里按名称、客户端像素和 HiDPI 自行保存。
+- `--selftest` 可选预设更新为 1080p / 2k / 4k / 5k / 3440；`--selftest-switch` 改为 1080p → 4K。
+- 文档、截图和 CLI 帮助同步更新。
+- 版本号升至 1.0.14。
+
 ## 1.0.13 — 2026-12-04
 
 - 移除一级菜单 **`Scale`** 和全局 1×/2× 状态：内置 4K / 5K / iPad / MacBook Pro 15″ / 16″ 固定 2×，720p / 1080p / 2K / Ultrawide 固定 1×。
