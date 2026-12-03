@@ -48,7 +48,7 @@ enum VirtualDisplayError: LocalizedError {
         case .terminating:
             return "Wait for it to finish."
         case .customHiDPIUnsupported:
-            return "Open Custom Resolution… and use an even width and height of at " +
+            return "Edit this custom resolution with an even width and height of at " +
                 "least 2048×1440 px, or switch Scale to 1×."
         }
     }
@@ -118,6 +118,9 @@ final class VirtualDisplayController {
         if isTerminating { return "Quitting…" }
         if isBusy { return "Switching…" }
         if let preset = activePreset {
+            if preset.isCustom {
+                return "On · \(preset.name) · \(preset.pixelLabel)"
+            }
             return "On · \(preset.pixelLabel)"
         }
         return "No virtual display"

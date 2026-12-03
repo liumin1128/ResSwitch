@@ -45,6 +45,9 @@ struct Preset: Identifiable, Hashable {
     /// panel. Each size is a logical point size backed at 2x; all of them must
     /// fit inside `width` × `height` physical pixels.
     var hiDPIExtraSizes: [CGSize] = []
+    /// Stable ID of a saved custom resolution. Nil for built-in presets and for
+    /// the unnamed custom preset used by the CLI self-test.
+    var customKey: String? = nil
 
     func usesHiDPI(for mode: ScaleMode) -> Bool {
         mode == .hiDPI && supportsHiDPI
@@ -71,9 +74,12 @@ struct Preset: Identifiable, Hashable {
 
     var menuTitle: String { "\(name) · \(pixelLabel)" }
 
-    var isCustom: Bool { id == Self.customID }
+    var isCustom: Bool { customKey != nil || id == Self.customID }
 
     var displayName: String {
+        if customKey != nil {
+            return "ResSwitch · \(name)"
+        }
         if isCustom {
             return "ResSwitch · Custom \(pixelLabel)"
         }
@@ -188,6 +194,38 @@ struct Preset: Identifiable, Hashable {
             supportsHiDPI: CustomResolution.isValid(width: width, height: height, hiDPI: true),
             hiDPIPixelsPerInch: CustomResolution.panelPixelsPerInch,
             pointPerfectPixelsPerInch: CustomResolution.panelPixelsPerInch
+        )
+    }
+
+    /// Creates a preset from a named, persisted custom resolution.
+    ///
+    /// `customKey` is the definition's stable ID, so the menu can keep the
+    /// checkmark on the same saved entry even after its name or size is edited.
+    static func custom(definition: CustomResolutionDefinition) -> Preset? {
+        let name = definition.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty,
+              name.count <= CustomResolutionDefinition.maximumNameLength,
+              CustomResolution.isValid(
+                  width: definition.width,
+                  height: definition.height,
+                  hiDPI: definition.hiDPI
+              ) else {
+            return nil
+        }
+        return Preset(
+            id: "custom:\(definition.id)",
+            name: name,
+            width: definition.width,
+            height: definition.height,
+            supportsHiDPI: CustomResolution.isValid(
+                width: definition.width,
+                height: definition.height,
+                hiDPI: true
+            ),
+            hiDPIPixelsPerInch: CustomResolution.panelPixelsPerInch,
+            pointPerfectPixelsPerInch: CustomResolution.panelPixelsPerInch,
+            hiDPIExtraSizes: [],
+            customKey: definition.id
         )
     }
 

@@ -10,7 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hiDPIItem: NSMenuItem!
     private var closeMenuItem: NSMenuItem!
     private var quitItem: NSMenuItem!
-    private var customItem: NSMenuItem!
+    private var customResolutionsItem: NSMenuItem!
+    private var customResolutionsMenu: NSMenu!
     private var isShowingCustomResolution = false
 
     private enum TerminationPhase {
@@ -122,14 +123,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             presetItems[preset.id] = item
         }
 
-        customItem = NSMenuItem(
-            title: "Custom Resolution…",
-            action: #selector(showCustomResolution),
+        customResolutionsItem = NSMenuItem(
+            title: "Custom Resolutions",
+            action: nil,
             keyEquivalent: ""
         )
-        customItem.target = self
-        customItem.toolTip = "Any client size from 1024×720 to 7680×4320; optional 2× HiDPI"
-        menu.addItem(customItem)
+        customResolutionsMenu = NSMenu()
+        customResolutionsItem.submenu = customResolutionsMenu
+        customResolutionsItem.toolTip =
+            "Saved client sizes; click one to apply, or create a new named resolution"
+        menu.addItem(customResolutionsItem)
 
         menu.addItem(.separator())
 
@@ -188,7 +191,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshMenu() {
-        guard statusItem != nil, quitItem != nil, customItem != nil else { return }
+        guard statusItem != nil,
+              quitItem != nil,
+              customResolutionsItem != nil else { return }
 
         let locked = controller.isBusy || controller.isTerminating
         setInfo(
@@ -204,8 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.isEnabled = !locked
         }
 
-        customItem.state = (controller.activePreset?.isCustom == true) ? .on : .off
-        customItem.isEnabled = !locked
+        refreshCustomResolutionsMenu(locked: locked)
 
         pointPerfectItem.state = (controller.scaleMode == .pointPerfect) ? .on : .off
         hiDPIItem.state = (controller.scaleMode == .hiDPI) ? .on : .off
@@ -217,6 +221,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let button = statusItem.button {
             button.appearsDisabled = locked
         }
+    }
+
+    /// Rebuilds the Custom Resolutions submenu from persisted definitions.
+    /// Saved rows apply on click; Edit and Remove live in their own submenus so
+    /// the fast path stays a single click.
+    private func refreshCustomResolutionsMenu(locked: Bool) {
+        let definitions = CustomResolutionStore.load()
+        customResolutionsMenu.removeAllItems()
+
+        for definition in definitions {
+            let item = NSMenuItem(
+                title: definition.menuTitle,
+                action: #selector(applySavedCustomResolution(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = definition.id
+            item.isEnabled = !locked
+            item.state = (controller.activePreset?.customKey == definition.id) ? .on : .off
+            customResolutionsMenu.addItem(item)
+        }
+
+        if !definitions.isEmpty {
+            customResolutionsMenu.addItem(.separator())
+        }
+
+        let newItem = NSMenuItem(
+            title: "New Custom Resolution…",
+            action: #selector(showNewCustomResolution),
+            keyEquivalent: ""
+        )
+        newItem.target = self
+        newItem.isEnabled = !locked
+        customResolutionsMenu.addItem(newItem)
+
+        guard !definitions.isEmpty else {
+            customResolutionsItem.isEnabled = !locked
+            return
+        }
+
+        customResolutionsMenu.addItem(.separator())
+
+        let editItem = NSMenuItem(
+            title: "Edit Custom Resolution",
+            action: nil,
+            keyEquivalent: ""
+        )
+        editItem.submenu = customResolutionsManagementMenu(
+            definitions: definitions,
+            action: #selector(editSavedCustomResolution(_:)),
+            locked: locked
+        )
+        editItem.isEnabled = !locked
+        customResolutionsMenu.addItem(editItem)
+
+        let removeItem = NSMenuItem(
+            title: "Remove Custom Resolution",
+            action: nil,
+            keyEquivalent: ""
+        )
+        removeItem.submenu = customResolutionsManagementMenu(
+            definitions: definitions,
+            action: #selector(removeSavedCustomResolution(_:)),
+            locked: locked
+        )
+        removeItem.isEnabled = !locked
+        customResolutionsMenu.addItem(removeItem)
+
+        customResolutionsItem.isEnabled = !locked
+    }
+
+    private func customResolutionsManagementMenu(
+        definitions: [CustomResolutionDefinition],
+        action: Selector,
+        locked: Bool
+    ) -> NSMenu {
+        let menu = NSMenu()
+        for definition in definitions {
+            let item = NSMenuItem(
+                title: definition.menuTitle,
+                action: action,
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = definition.id
+            item.isEnabled = !locked
+            menu.addItem(item)
+        }
+        return menu
     }
 
     private func setInfo(
@@ -266,9 +359,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: - Custom resolution
+    // MARK: - Custom resolutions
 
-    @objc private func showCustomResolution() {
+    @objc private func showNewCustomResolution() {
+        showCustomResolutionDialog(editing: nil)
+    }
+
+    @objc private func editSavedCustomResolution(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let definition = CustomResolutionStore.definition(id: id) else {
+            return
+        }
+        showCustomResolutionDialog(editing: definition)
+    }
+
+    @objc private func applySavedCustomResolution(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let definition = CustomResolutionStore.definition(id: id) else {
+            return
+        }
+        applyCustomResolution(definition)
+    }
+
+    @objc private func removeSavedCustomResolution(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let definition = CustomResolutionStore.definition(id: id) else {
+            return
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Remove “\(definition.name)”?"
+        alert.informativeText =
+            "This removes the saved menu item. The current virtual display, if any, stays open."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Remove")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+
+        CustomResolutionStore.remove(id: id)
+        refreshMenu()
+    }
+
+    private func showCustomResolutionDialog(editing definition: CustomResolutionDefinition?) {
         guard !isShowingCustomResolution,
               !controller.isBusy,
               !controller.isTerminating else {
@@ -278,33 +411,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isShowingCustomResolution = true
         defer { isShowingCustomResolution = false }
 
-        let initial = initialCustomSize()
-        let dialog = CustomResolutionWindowController(
-            initialWidth: initial.width,
-            initialHeight: initial.height,
-            initialScale: controller.scaleMode
-        )
-        guard let size = dialog.run() else { return }
+        let dialog: CustomResolutionWindowController
+        if let definition {
+            dialog = CustomResolutionWindowController(editing: definition)
+        } else {
+            let initial = initialCustomSize()
+            dialog = CustomResolutionWindowController(
+                mode: .create,
+                initialName: suggestedCustomName(),
+                initialWidth: initial.width,
+                initialHeight: initial.height,
+                initialScale: controller.scaleMode
+            )
+        }
 
-        UserDefaults.standard.set(size.width, forKey: "customWidth")
-        UserDefaults.standard.set(size.height, forKey: "customHeight")
+        guard let result = dialog.run() else { return }
 
-        guard let preset = Preset.custom(
-            width: size.width,
-            height: size.height,
-            hiDPI: size.hiDPI
-        ) else {
+        if definition == nil {
+            CustomResolutionStore.add(result)
+        } else {
+            CustomResolutionStore.update(result)
+        }
+        applyCustomResolution(result)
+    }
+
+    /// Applies a saved custom resolution: selects its HiDPI preference and then
+    /// builds the display. The menu's Scale choices remain a global preference.
+    private func applyCustomResolution(_ definition: CustomResolutionDefinition) {
+        guard let preset = Preset.custom(definition: definition) else {
             NSLog(
                 "ResSwitch: refusing invalid custom resolution " +
-                "\(size.width)×\(size.height) hiDPI=\(size.hiDPI)"
+                "\(definition.name) \(definition.width)×\(definition.height) " +
+                "hiDPI=\(definition.hiDPI)"
             )
             return
         }
 
-        // The dialog's scale choice is the same global preference as the
-        // Scale menu. Applying it before the new preset avoids an extra
-        // display switch on the old preset.
-        let scale: ScaleMode = size.hiDPI ? .hiDPI : .pointPerfect
+        UserDefaults.standard.set(definition.width, forKey: "customWidth")
+        UserDefaults.standard.set(definition.height, forKey: "customHeight")
+
+        let scale: ScaleMode = definition.hiDPI ? .hiDPI : .pointPerfect
         controller.setScaleMode(scale, reapplyActiveDisplay: false) { [weak self] result in
             guard let self else { return }
             if case .failure(let error) = result {
@@ -319,9 +465,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Last accepted custom size, or the active preset's pixel size when no
-    /// custom size has been entered yet. Sizes are stored as client pixels;
-    /// a 2× display's logical size is derived from them.
+    /// Suggests a non-conflicting default name for the create dialog. The field
+    /// is selected on open, so the user can type over it immediately.
+    private func suggestedCustomName() -> String {
+        let base = "Custom"
+        var candidate = base
+        var index = 2
+        while CustomResolutionStore.nameExists(candidate) {
+            candidate = "\(base) \(index)"
+            index += 1
+        }
+        return candidate
+    }
+
+    /// Last used custom size, or the active preset's pixel size when no custom
+    /// size has been entered yet. Sizes are stored as client pixels; a 2×
+    /// display's logical size is derived from them.
     private func initialCustomSize() -> (width: Int, height: Int) {
         let defaults = UserDefaults.standard
         if let width = defaults.object(forKey: "customWidth") as? Int,

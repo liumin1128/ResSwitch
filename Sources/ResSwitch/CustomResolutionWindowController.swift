@@ -1,16 +1,24 @@
 import AppKit
 
-/// A compact modal window for entering a custom virtual-display resolution.
+/// A compact modal window for creating or editing a named custom resolution.
 ///
 /// Width/height are client pixels. The optional 2× checkbox keeps that pixel
 /// count but renders the desktop at half the point size, which is what makes a
 /// 2880×1800 remote client both crisp (1:1 pixels) and comfortable to use
-/// (1440×900 points).
+/// (1440×900 points). The name labels the entry in the Custom Resolutions menu
+/// and in the remote tool's display list.
 ///
 /// Validation and the hard bounds live in `CustomResolution`; this class only
 /// handles layout and user interaction. `run()` returns nil when cancelled.
 final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
+    enum Mode {
+        case create
+        case edit(CustomResolutionDefinition)
+    }
+
+    private let mode: Mode
     private let window: NSWindow
+    private let nameField = NSTextField()
     private let widthField = NSTextField()
     private let heightField = NSTextField()
     private let hiDPICheckbox = NSButton(
@@ -20,11 +28,32 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
     )
     private let previewLabel = NSTextField(labelWithString: "")
     private let errorLabel = NSTextField(labelWithString: "")
-    private var result: CustomResolution.Size?
+    private var result: CustomResolutionDefinition?
     private var isModal = false
 
-    init(initialWidth: Int, initialHeight: Int, initialScale: ScaleMode) {
-        let contentRect = NSRect(x: 0, y: 0, width: 380, height: 286)
+    init(
+        mode: Mode,
+        initialName: String,
+        initialWidth: Int,
+        initialHeight: Int,
+        initialScale: ScaleMode
+    ) {
+        self.mode = mode
+
+        let editing: CustomResolutionDefinition?
+        switch mode {
+        case .create:
+            editing = nil
+        case .edit(let definition):
+            editing = definition
+        }
+
+        let name = editing?.name ?? initialName
+        let width = editing?.width ?? initialWidth
+        let height = editing?.height ?? initialHeight
+        let hiDPI = editing?.hiDPI ?? (initialScale == .hiDPI)
+
+        let contentRect = NSRect(x: 0, y: 0, width: 380, height: 340)
         window = NSWindow(
             contentRect: contentRect,
             styleMask: [.titled, .closable],
@@ -34,7 +63,7 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
 
         super.init()
 
-        window.title = "Custom Resolution"
+        window.title = editing == nil ? "New Custom Resolution" : "Edit Custom Resolution"
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.level = .floating
@@ -43,16 +72,32 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
         let content = NSView(frame: contentRect)
         window.contentView = content
 
+        let nameLabel = Self.makeLabel(
+            "Name",
+            frame: NSRect(x: 20, y: 293, width: 55, height: 18),
+            alignment: .right
+        )
+        content.addSubview(nameLabel)
+
+        nameField.font = .systemFont(ofSize: 13)
+        nameField.placeholderString = "e.g. 15-inch MacBook Pro"
+        nameField.bezelStyle = .roundedBezel
+        nameField.frame = NSRect(x: 85, y: 290, width: 245, height: 24)
+        nameField.stringValue = name
+        nameField.setAccessibilityLabel("Custom resolution name")
+        nameField.delegate = self
+        content.addSubview(nameField)
+
         let widthLabel = Self.makeLabel(
             "Width",
-            frame: NSRect(x: 20, y: 239, width: 55, height: 18),
+            frame: NSRect(x: 20, y: 257, width: 55, height: 18),
             alignment: .right
         )
         content.addSubview(widthLabel)
 
-        Self.configure(widthField)
-        widthField.frame = NSRect(x: 85, y: 236, width: 160, height: 24)
-        widthField.stringValue = "\(initialWidth)"
+        Self.configureNumberField(widthField)
+        widthField.frame = NSRect(x: 85, y: 254, width: 160, height: 24)
+        widthField.stringValue = "\(width)"
         widthField.placeholderString = "2880"
         widthField.setAccessibilityLabel("Width in client pixels")
         widthField.delegate = self
@@ -60,20 +105,20 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
 
         let widthUnit = Self.makeSecondaryLabel(
             "px",
-            frame: NSRect(x: 253, y: 240, width: 20, height: 16)
+            frame: NSRect(x: 253, y: 258, width: 20, height: 16)
         )
         content.addSubview(widthUnit)
 
         let heightLabel = Self.makeLabel(
             "Height",
-            frame: NSRect(x: 20, y: 207, width: 55, height: 18),
+            frame: NSRect(x: 20, y: 225, width: 55, height: 18),
             alignment: .right
         )
         content.addSubview(heightLabel)
 
-        Self.configure(heightField)
-        heightField.frame = NSRect(x: 85, y: 204, width: 160, height: 24)
-        heightField.stringValue = "\(initialHeight)"
+        Self.configureNumberField(heightField)
+        heightField.frame = NSRect(x: 85, y: 222, width: 160, height: 24)
+        heightField.stringValue = "\(height)"
         heightField.placeholderString = "1800"
         heightField.setAccessibilityLabel("Height in client pixels")
         heightField.delegate = self
@@ -81,27 +126,27 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
 
         let heightUnit = Self.makeSecondaryLabel(
             "px",
-            frame: NSRect(x: 253, y: 208, width: 20, height: 16)
+            frame: NSRect(x: 253, y: 226, width: 20, height: 16)
         )
         content.addSubview(heightUnit)
 
         let scaleLabel = Self.makeLabel(
             "Scale",
-            frame: NSRect(x: 20, y: 174, width: 55, height: 18),
+            frame: NSRect(x: 20, y: 192, width: 55, height: 18),
             alignment: .right
         )
         content.addSubview(scaleLabel)
 
-        hiDPICheckbox.frame = NSRect(x: 85, y: 173, width: 160, height: 20)
+        hiDPICheckbox.frame = NSRect(x: 85, y: 191, width: 160, height: 20)
         hiDPICheckbox.font = .systemFont(ofSize: 13)
-        hiDPICheckbox.state = initialScale == .hiDPI ? .on : .off
+        hiDPICheckbox.state = hiDPI ? .on : .off
         hiDPICheckbox.target = self
         hiDPICheckbox.action = #selector(scaleToggled)
         hiDPICheckbox.toolTip =
             "Keep the client pixel count and render the desktop at half the point size"
         content.addSubview(hiDPICheckbox)
 
-        previewLabel.frame = NSRect(x: 20, y: 144, width: 340, height: 18)
+        previewLabel.frame = NSRect(x: 20, y: 162, width: 340, height: 18)
         previewLabel.font = .systemFont(ofSize: 11)
         previewLabel.textColor = .secondaryLabelColor
         previewLabel.lineBreakMode = .byTruncatingTail
@@ -109,15 +154,15 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
 
         let hint = NSTextField(
             wrappingLabelWithString:
-                "Width and height are client pixels. 2× keeps those pixels\n" +
-                "and renders a half-sized desktop, so the UI stays normal-sized."
+                "Name labels this resolution. Width/height are client pixels;\n" +
+                "2× keeps those pixels and renders a half-sized desktop."
         )
-        hint.frame = NSRect(x: 20, y: 108, width: 340, height: 30)
+        hint.frame = NSRect(x: 20, y: 126, width: 340, height: 30)
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
         content.addSubview(hint)
 
-        errorLabel.frame = NSRect(x: 20, y: 84, width: 340, height: 18)
+        errorLabel.frame = NSRect(x: 20, y: 94, width: 340, height: 18)
         errorLabel.font = .systemFont(ofSize: 11)
         errorLabel.textColor = .systemRed
         errorLabel.cell?.lineBreakMode = .byTruncatingTail
@@ -128,17 +173,17 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
             target: self,
             action: #selector(cancelTapped)
         )
-        cancelButton.frame = NSRect(x: 188, y: 22, width: 80, height: 32)
+        cancelButton.frame = NSRect(x: 188, y: 24, width: 80, height: 32)
         cancelButton.bezelStyle = .rounded
         cancelButton.keyEquivalent = "\u{1b}"
         content.addSubview(cancelButton)
 
         let createButton = NSButton(
-            title: "Create",
+            title: editing == nil ? "Create" : "Save",
             target: self,
             action: #selector(createTapped)
         )
-        createButton.frame = NSRect(x: 278, y: 22, width: 82, height: 32)
+        createButton.frame = NSRect(x: 278, y: 24, width: 82, height: 32)
         createButton.bezelStyle = .rounded
         createButton.keyEquivalent = "\r"
         content.addSubview(createButton)
@@ -147,14 +192,24 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
         updatePreview()
     }
 
+    convenience init(editing definition: CustomResolutionDefinition) {
+        self.init(
+            mode: .edit(definition),
+            initialName: definition.name,
+            initialWidth: definition.width,
+            initialHeight: definition.height,
+            initialScale: definition.hiDPI ? .hiDPI : .pointPerfect
+        )
+    }
+
     /// Shows the dialog modally. Returns nil when the user cancels or closes it.
-    func run() -> CustomResolution.Size? {
+    func run() -> CustomResolutionDefinition? {
         isModal = true
         NSApp.activate(ignoringOtherApps: true)
         window.center()
         window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(widthField)
-        widthField.selectText(nil)
+        window.makeFirstResponder(nameField)
+        nameField.selectText(nil)
         updatePreview()
         NSApp.runModal(for: window)
         isModal = false
@@ -163,6 +218,30 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
     }
 
     @objc private func createTapped() {
+        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !name.isEmpty else {
+            fail("Enter a name for this resolution.")
+            return
+        }
+        guard name.count <= CustomResolutionDefinition.maximumNameLength else {
+            fail("Name must be at most \(CustomResolutionDefinition.maximumNameLength) characters.")
+            return
+        }
+
+        let editingID: String?
+        switch mode {
+        case .create:
+            editingID = nil
+        case .edit(let definition):
+            editingID = definition.id
+        }
+
+        guard !CustomResolutionStore.nameExists(name, excluding: editingID) else {
+            fail("A custom resolution named “\(name)” already exists.")
+            return
+        }
+
         switch CustomResolution.validate(
             widthText: widthField.stringValue,
             heightText: heightField.stringValue,
@@ -170,13 +249,17 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
         ) {
         case .success(let size):
             errorLabel.stringValue = ""
-            result = size
+            result = CustomResolutionDefinition(
+                id: editingID ?? UUID().uuidString,
+                name: name,
+                width: size.width,
+                height: size.height,
+                hiDPI: size.hiDPI
+            )
             NSApp.stopModal(withCode: .OK)
 
         case .failure(let error):
-            errorLabel.stringValue = error.localizedDescription
-            updatePreview()
-            NSSound.beep()
+            fail(error.localizedDescription)
         }
     }
 
@@ -201,9 +284,15 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
         NSApp.stopModal(withCode: .cancel)
     }
 
+    private func fail(_ message: String) {
+        errorLabel.stringValue = message
+        updatePreview()
+        NSSound.beep()
+    }
+
     /// Reflects what will be created while the user types. Invalid input keeps
-    /// the dialog open and is reported precisely only when Create is pressed,
-    /// so typing "2" does not flash a red error on every keystroke.
+    /// the dialog open and is reported precisely only when Create/Save is
+    /// pressed, so typing "2" does not flash a red error on every keystroke.
     private func updatePreview() {
         let hiDPI = hiDPICheckbox.state == .on
         switch CustomResolution.validate(
@@ -246,7 +335,7 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
         }
     }
 
-    private static func configure(_ field: NSTextField) {
+    private static func configureNumberField(_ field: NSTextField) {
         field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         field.alignment = .right
         field.bezelStyle = .roundedBezel
