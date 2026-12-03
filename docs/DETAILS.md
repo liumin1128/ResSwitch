@@ -1,0 +1,129 @@
+# 详细说明
+
+本文是 [README](../README.md) 的补充，覆盖远程工具配合、常见问题、技术实现和已知限制。
+
+## 配合远程工具
+
+ResSwitch 创建的是标准的 macOS 虚拟显示器，远程工具（如 UU 远程、Sunshine、Moonlight 等）只要支持多显示器，就能在它的显示器列表里看到：
+
+- `ResSwitch · 720p`
+- `ResSwitch · 1080p`
+- `ResSwitch · 2K`
+- `ResSwitch · 4K`
+- `ResSwitch · 5K`
+- `ResSwitch · iPad Pro 2018`
+- `ResSwitch · MacBook Pro 16″`
+- `ResSwitch · Ultrawide`
+- `ResSwitch · Custom 2560×1440`（示例，随输入变化）
+
+在远程端选择对应的虚拟屏即可。
+
+### 关于 UU 远程
+
+UU 被控端自己也会维护一块虚拟屏。当 ResSwitch 新建虚拟屏时，UU 可能检测到显示拓扑变化并重建自己的虚拟屏，远程画面会短暂闪烁或重连，这是正常的。等 UU 恢复后，在它的显示器列表里选择 `ResSwitch · …` 即可。建议先切好分辨率，再开始远程会话，体验更稳。
+
+如果 UU 的画面分辨率设置为 1080p，它会在约 0.3 秒内把主屏强制改回 1920×1080，即使 ResSwitch 刚把主屏设成 4K。日志中可以清楚看到 `3840×2160 → 1920×1080` 的回写：
+
+```text
+14:26:25.339  Display Mode 10  [3840 x 2160]
+14:26:25.641  Display Mode 9   [1920 x 1080]   ← UU 回写
+```
+
+想让 4K 点对点生效，UU 的画质/分辨率也必须设为 4K（或“原画”），并且控制端本身是 4K。如果控制端是 2K，就用 2K 预设 + UU 2K；4K 不可能在 2K 控制端上点对点。如果 UU 只能推 1080p，那 4K 点对点无法实现，这是 UU 的限制，不是 ResSwitch 没设对。
+
+## 常见问题
+
+### 点预设后没有反应 / 提示“虚拟显示器未能上线”
+
+1.0.5 已修复 4K 点对点的这个问题。如果仍遇到，先确认版本是 1.0.5 或更新。
+
+1. 等 5 秒再试一次；
+2. 完全退出 ResSwitch（菜单 › `Quit ResSwitch`），重新打开；
+3. 打开「系统设置 › 显示器」，确认是否出现 `ResSwitch · …`；
+4. 如果系统显示器设置卡住、所有显示操作都超时，请重启 Mac。不要连续反复点击切换。
+
+### 切换分辨率时画面闪一下、窗口位置变了
+
+正常。切换实现是“新建目标分辨率的虚拟屏 → 等它稳定 → 释放旧的虚拟屏”。显示拓扑变化时，macOS 会重新排列窗口，远程画面也可能闪一下。
+
+### 虚拟屏没有变成主屏
+
+ResSwitch 不会主动修改主屏，避免影响你本地的窗口布局。如果原来的主屏在创建虚拟屏时消失（例如 UU 重建自己的虚拟屏），macOS 可能自动把新虚拟屏设为主屏。你可以在「系统设置 › 显示器」里拖动排列，或把它设为主显示器。
+
+### 休眠/唤醒后虚拟屏不见了
+
+macOS 在睡眠/唤醒时可能重建显示拓扑。唤醒后打开菜单，如果状态显示“未启用”，重新点一次预设即可。当前版本不会在唤醒后自动重建。
+
+### 自定义分辨率为什么不能低于 1024×720？
+
+macOS 本身能驱动更小的兼容模式（例如 1024×576、800×600、640×480），但菜单栏和大多数窗口至少需要 1024 宽、720 高。比 1024×720 更窄或更矮时，System Settings、确认框和菜单栏可能放不下，远程端会很难恢复，所以 ResSwitch 把自定义下限设为 1024×720：720p（1280×720）和经典 1024×768 都能用，再小就拒绝。
+
+### 支持 Intel Mac 吗？
+
+代码使用公开的 AppKit/CoreGraphics 接口和 macOS 私有 `CGVirtualDisplay` 类，理论上 Intel 也可用，但只在 Apple Silicon + macOS 27.2.1 上实测。构建产物是 arm64。
+
+### 会上传数据吗？
+
+不会。App 不联网、不请求辅助功能/屏幕录制权限、不收集任何信息。
+
+### 如何卸载？
+
+1. 菜单里点 `Quit ResSwitch`；
+2. 把 `ResSwitch.app` 从「应用程序」移到废纸篓；
+3. 可选：删除偏好设置。
+
+```bash
+defaults delete com.liumin.resswitch 2>/dev/null || true
+```
+
+## 技术说明
+
+- 使用私有 `CGVirtualDisplay` 系列类创建虚拟显示器，和 BetterDisplay、DeskPad、SideScreen、FluffyDisplay 使用的是同一套接口。
+- `hiDPI=true` 时：`maxPixels = 客户端像素`，mode 设为 `客户端像素 / 2`。
+- `hiDPI=false` 时：mode 等于客户端像素。
+- 自定义尺寸固定 1×；面板按 163 PPI 声明，若 macOS 先以半尺寸模式上线，仍在 72 DPI 激活下限之上，随后再由 `--set-mode` 应用目标模式。
+- 每次切换先创建新虚拟屏，等待上线并稳定至少 2.5 秒，再显式应用目标模式并回读确认，最后释放旧虚拟屏。
+- 4K 点对点上线后，会用短生命周期子进程（`--set-mode`）应用 3840×2160 模式；这是为了绕开 macOS 26/27 “主进程读不到自己新建虚拟屏模式列表”的限制。
+- 释放过早可能让 WindowServer 的显示配置卡死，所以代码里做了最小存活时间保护。
+- 退出 App 时会等新屏稳定后再释放，但等待有上限（普通退出 8 秒、系统关机 3 秒），不会无限挂起。
+- 系统关机/注销时不弹确认（避免阻塞关机），最多等待 3 秒；菜单/Cmd+Q 的普通退出仍会确认。
+- 唯一屏保护：关闭虚拟屏、退出、以及掉线确认都会检查是否还有其他在线显示器；唯一屏不会被静默释放。
+- 唯一屏瞬时掉线只保留状态、不释放对象；如果它真的消失，重新点一次预设即可重建。
+- 不调用 `CGSConfigureDisplayEnabled`，不碰物理屏开关，避免显示链路风险。
+
+### 诊断命令
+
+只读列出当前显示器与模式，不会创建任何虚拟屏：
+
+```bash
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --version
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --list
+```
+
+创建一块指定预设的虚拟屏，等待稳定后自动释放（不带 id 时使用默认的 1080p）：
+
+```bash
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest 720p
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest 1080p
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest ipad
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest mbp16
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest 5k
+```
+
+连续切换 iPad → 4K 再释放（会改变显示拓扑，谨慎使用）：
+
+```bash
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest-switch
+```
+
+> 自检命令适合排查问题。运行前保存工作，并确保旁边有人可以恢复显示。不要在显示链路已经不稳定时反复执行。
+
+## 已知限制
+
+- 依赖 macOS 私有 API，未来系统更新可能失效。
+- 切换是重建虚拟屏，不是原地改 mode，因此会有一次显示拓扑变化。
+- 每块虚拟屏只给一个模式；连续快速切换会排队/提示“正在切换”。
+- 不处理睡眠唤醒后的自动恢复。
+- 不设置主屏、不关闭物理屏、不修改物理屏分辨率。
+- 没有登录时自动启动（v1 保持简单）。
+- **无头部署风险**：如果这台 Mac 没有物理屏，ResSwitch 的虚拟屏就是唯一屏幕。退出/关闭后系统将没有画面，App 无法在进程退出后保持虚拟屏。请确保有物理屏、UU 自身虚拟屏或 SSH 等恢复手段；安装新版本前也请先准备好备用显示通道。
