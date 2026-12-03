@@ -18,7 +18,7 @@
 
 > A tiny macOS menu bar utility for switching virtual display resolutions — from 720p to 5K, plus named custom sizes.
 >
-> **最新版本 1.0.11**：自定义分辨率改为**命名保存**，在 `Custom Resolutions` 二级菜单里点击即用，并支持编辑和删除。详见 [CHANGELOG](CHANGELOG.md)。
+> **最新版本 1.0.12**：自定义分辨率菜单标题精简为 `名称 · 像素宽高 · HiDPI`，不再显示 `2× → 1440×900` 的逻辑尺寸。详见 [CHANGELOG](CHANGELOG.md)。
 
 ## 为什么用它
 
@@ -74,7 +74,7 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 
 ## 安装
 
-1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.11.zip`
+1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.12.zip`
 2. 解压，把 `ResSwitch.app` 拖进「应用程序」
 3. 双击打开
 
@@ -116,7 +116,7 @@ On · 15-inch MacBook Pro · 2880×1800
     MacBook Pro 16″ · 3456×2234
     Ultrawide · 3440×1440
 Custom Resolutions  ▸
-  ✓ 15-inch MacBook Pro · 2880×1800 · 2× → 1440×900
+  ✓ 15-inch MacBook Pro · 2880×1800 · HiDPI
     ────────────────────
     New Custom Resolution…
     Edit Custom Resolution ▸
@@ -146,6 +146,7 @@ Quit ResSwitch
 例如名称 `15-inch MacBook Pro`、2880×1800、勾选 2× → 远程端收到 2880×1800 像素，桌面看起来像 1440×900。对话框会实时预览 `Looks like 1440×900 pt · 2880×1800 px backing`。
 
 - **1×**：逻辑尺寸 = 像素尺寸，最直接的点对点；最小 1024×720；
+- 菜单标题只显示 `名称 · 像素宽高 · HiDPI`（2×）或 `名称 · 像素宽高`（1×），不再显示 `2× → 1440×900` 这类逻辑尺寸；
 - 名称不能为空、最长 40 个字符，且不能与已有自定义分辨率重名；
 - 自定义项保存在偏好设置中，重启后仍在；删除只移除菜单项，不会关闭当前虚拟屏；
 - 新建或编辑保存后会立即应用该分辨率；之后在菜单里点击该项可再次切换；
@@ -190,7 +191,7 @@ ResSwitch · 15-inch MacBook Pro
 
 ```text
 dist/ResSwitch.app
-dist/ResSwitch-1.0.11.zip
+dist/ResSwitch-1.0.12.zip
 ```
 
 ## 已知限制

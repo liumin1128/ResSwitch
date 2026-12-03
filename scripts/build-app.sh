@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 APP_NAME="ResSwitch"
-VERSION="1.0.11"
+VERSION="1.0.12"
 APP="$ROOT/dist/$APP_NAME.app"
 ZIP="$ROOT/dist/$APP_NAME-$VERSION.zip"
 

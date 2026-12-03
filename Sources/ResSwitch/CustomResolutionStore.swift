@@ -15,22 +15,13 @@ struct CustomResolutionDefinition: Codable, Equatable, Identifiable {
     var height: Int
     var hiDPI: Bool
 
-    var pixelLabel: String { "\(width)×\(height)" }
-    var logicalWidth: Int { hiDPI ? width / 2 : width }
-    var logicalHeight: Int { hiDPI ? height / 2 : height }
-    var scaleLabel: String { hiDPI ? "2×" : "1×" }
-
-    var size: CustomResolution.Size {
-        CustomResolution.Size(width: width, height: height, hiDPI: hiDPI)
-    }
-
-    /// The menu row. 2x entries also show the resulting logical desktop so a
-    /// 2880×1800 / 2× definition reads as "2880×1800 · 2× → 1440×900".
+    /// The menu row. HiDPI entries get a single `HiDPI` label; the logical
+    /// "looks like" size is intentionally left to the edit dialog preview.
     var menuTitle: String {
         if hiDPI {
-            return "\(name) · \(width)×\(height) · 2× → \(logicalWidth)×\(logicalHeight)"
+            return "\(name) · \(width)×\(height) · HiDPI"
         }
-        return "\(name) · \(width)×\(height) · 1×"
+        return "\(name) · \(width)×\(height)"
     }
 }
 
