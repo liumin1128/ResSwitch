@@ -12,11 +12,12 @@ ResSwitch 创建的是标准的 macOS 虚拟显示器，远程工具（如 UU �
 - `ResSwitch · 4K`
 - `ResSwitch · 5K`
 - `ResSwitch · iPad Pro 2018`
+- `ResSwitch · MacBook Pro 15″`
 - `ResSwitch · MacBook Pro 16″`
 - `ResSwitch · Ultrawide`
-- `ResSwitch · Custom 2560×1440`（示例，随输入变化）
+- `ResSwitch · Custom 2880×1800`（示例，随输入变化）
 
-在远程端选择对应的虚拟屏即可。
+在远程端选择对应的虚拟屏即可。2880×1800 的 15 英寸 MacBook Pro 客户端直接选 `ResSwitch · MacBook Pro 15″`，它按 2× 输出 2880×1800 像素、桌面逻辑尺寸 1440×900。
 
 ### 关于 UU 远程
 
@@ -54,9 +55,23 @@ ResSwitch 不会主动修改主屏，避免影响你本地的窗口布局。如�
 
 macOS 在睡眠/唤醒时可能重建显示拓扑。唤醒后打开菜单，如果状态显示“未启用”，重新点一次预设即可。当前版本不会在唤醒后自动重建。
 
+### 为什么 15 英寸 MacBook Pro（2880×1800）远程要用 2×？
+
+15 英寸 MacBook Pro（2016–2019）的原生面板是 2880×1800，macOS 默认逻辑尺寸是 1440×900，也就是每个逻辑点由 2×2 个物理像素渲染。
+
+- 虚拟屏是 **2880×1800 @ 1×**：远程端确实收到 2880×1800，像素点对点，但 macOS 会按 2880×1800 个点来排 UI，UI 只有正常大小的一半，菜单和文字非常小。
+- 虚拟屏是 **1440×900 @ 1×**：UI 大小正常，但远程端只有 1440×900 个像素，要放大到 2880×1800 才能铺满，画面变糊。
+- 虚拟屏是 **2880×1800 @ 2×**：帧缓冲仍是 2880×1800（远程端 1:1），桌面逻辑尺寸是 1440×900（UI 正常），两个问题同时解决。
+
+ResSwitch 的 `MacBook Pro 15″` 预设默认就是这个 2× 模式。也可以在 `Custom Resolution…` 里输入 2880×1800 并勾选 `HiDPI (2×)`。
+
+注意：远程工具本身也要按 2880×1800（或“原画”/“原始分辨率”）采集和显示；如果远程工具固定推 1080p，或对画面做了缩放，host 端设对也无法做到严格 1:1。
+
 ### 自定义分辨率为什么不能低于 1024×720？
 
 macOS 本身能驱动更小的兼容模式（例如 1024×576、800×600、640×480），但菜单栏和大多数窗口至少需要 1024 宽、720 高。比 1024×720 更窄或更矮时，System Settings、确认框和菜单栏可能放不下，远程端会很难恢复，所以 ResSwitch 把自定义下限设为 1024×720：720p（1280×720）和经典 1024×768 都能用，再小就拒绝。
+
+2× 模式保持同样的逻辑下限（1024×720），所以像素下限是 2048×1440；并且宽高必须是偶数，2× 才能精确地一对一渲染。1× 自定义尺寸没有偶数要求。
 
 ### 支持 Intel Mac 吗？
 
@@ -81,9 +96,10 @@ defaults delete com.liumin.resswitch 2>/dev/null || true
 - 使用私有 `CGVirtualDisplay` 系列类创建虚拟显示器，和 BetterDisplay、DeskPad、SideScreen、FluffyDisplay 使用的是同一套接口。
 - `hiDPI=true` 时：`maxPixels = 客户端像素`，mode 设为 `客户端像素 / 2`。
 - `hiDPI=false` 时：mode 等于客户端像素。
-- 自定义尺寸固定 1×；面板按 163 PPI 声明，若 macOS 先以半尺寸模式上线，仍在 72 DPI 激活下限之上，随后再由 `--set-mode` 应用目标模式。
+- `MacBook Pro 15″` 预设按 220.5 PPI（15.4 英寸 2880×1800 面板）声明；2× 模式为 1440×900 逻辑 / 2880×1800 像素。
+- 自定义 1× 面板按 163 PPI 声明；若 macOS 先以半尺寸模式上线，仍在 72 DPI 激活下限之上。自定义 2× 也用 163 PPI，要求像素宽高为偶数且至少 2048×1440，逻辑尺寸为像素的一半（例如 2880×1800 → 1440×900）。
 - 每次切换先创建新虚拟屏，等待上线并稳定至少 2.5 秒，再显式应用目标模式并回读确认，最后释放旧虚拟屏。
-- 4K 点对点上线后，会用短生命周期子进程（`--set-mode`）应用 3840×2160 模式；这是为了绕开 macOS 26/27 “主进程读不到自己新建虚拟屏模式列表”的限制。
+- 目标模式由短生命周期子进程（`--set-mode`）应用；这是为了绕开 macOS 26/27 “主进程读不到自己新建虚拟屏模式列表”的限制。4K 点对点、5K、MacBook Pro 15″ 2× 和自定义 2× 都走这条路径。
 - 释放过早可能让 WindowServer 的显示配置卡死，所以代码里做了最小存活时间保护。
 - 退出 App 时会等新屏稳定后再释放，但等待有上限（普通退出 8 秒、系统关机 3 秒），不会无限挂起。
 - 系统关机/注销时不弹确认（避免阻塞关机），最多等待 3 秒；菜单/Cmd+Q 的普通退出仍会确认。
@@ -106,8 +122,15 @@ defaults delete com.liumin.resswitch 2>/dev/null || true
 ./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest 720p
 ./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest 1080p
 ./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest ipad
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest mbp15
 ./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest mbp16
 ./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest 5k
+```
+
+按当前 `Scale` 设置创建一块自定义测试屏（2× 需要偶数尺寸且至少 2048×1440）：
+
+```bash
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800
 ```
 
 连续切换 iPad → 4K 再释放（会改变显示拓扑，谨慎使用）：
@@ -122,7 +145,8 @@ defaults delete com.liumin.resswitch 2>/dev/null || true
 
 - 依赖 macOS 私有 API，未来系统更新可能失效。
 - 切换是重建虚拟屏，不是原地改 mode，因此会有一次显示拓扑变化。
-- 每块虚拟屏只给一个模式；连续快速切换会排队/提示“正在切换”。
+- 每块虚拟屏只创建一个主模式；连续快速切换会排队/提示“正在切换”。
+- 缩放只提供整数 `1×` / `2×`，不支持 1.5× 等非整数缩放。
 - 不处理睡眠唤醒后的自动恢复。
 - 不设置主屏、不关闭物理屏、不修改物理屏分辨率。
 - 没有登录时自动启动（v1 保持简单）。

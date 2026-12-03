@@ -4,7 +4,7 @@ import Foundation
 private let arguments = CommandLine.arguments
 
 if arguments.contains("--version") {
-    print("ResSwitch 1.0.9")
+    print("ResSwitch 1.0.10")
     exit(0)
 }
 
@@ -19,10 +19,12 @@ if arguments.contains("--help") || arguments.contains("-h") {
           ResSwitch --selftest [id]    Create a test display, then release it
           ResSwitch --selftest [id] --hold <seconds>
                                        Keep the test display for a while
+          ResSwitch --selftest-custom <width> <height> [--hold <seconds>]
+                                       Create a custom-size test display
           ResSwitch --selftest-switch  Switch iPad → 4K, then release
           ResSwitch --version          Print version
 
-        Presets: 720p, 1080p, 2k, 4k, 5k, ipad, mbp16, 3440
+        Presets: 720p, 1080p, 2k, 4k, 5k, ipad, mbp15, mbp16, 3440
         """
     )
     exit(0)
@@ -44,6 +46,10 @@ if arguments.contains("--selftest-switch") {
     runSwitchTest()
 }
 
+if let customTestIndex = arguments.firstIndex(of: "--selftest-custom") {
+    runCustomSelfTest(arguments, at: customTestIndex)
+}
+
 if let selfTestIndex = arguments.firstIndex(of: "--selftest") {
     let presetID: String
     if selfTestIndex + 1 < arguments.count, !arguments[selfTestIndex + 1].hasPrefix("-") {
@@ -52,14 +58,7 @@ if let selfTestIndex = arguments.firstIndex(of: "--selftest") {
         presetID = Preset.default.id
     }
 
-    var hold: TimeInterval = 0
-    if let holdIndex = arguments.firstIndex(of: "--hold"),
-       holdIndex + 1 < arguments.count,
-       let value = TimeInterval(arguments[holdIndex + 1]) {
-        hold = max(0, value)
-    }
-
-    runSelfTest(presetID: presetID, hold: hold)
+    runSelfTest(presetID: presetID, hold: holdArgument(arguments))
 }
 
 let application = NSApplication.shared
@@ -70,12 +69,55 @@ application.run()
 
 // MARK: - Self test
 
+private func holdArgument(_ arguments: [String]) -> TimeInterval {
+    guard let holdIndex = arguments.firstIndex(of: "--hold"),
+          holdIndex + 1 < arguments.count,
+          let value = TimeInterval(arguments[holdIndex + 1]) else {
+        return 0
+    }
+    return max(0, value)
+}
+
 private func runSelfTest(presetID: String, hold: TimeInterval) -> Never {
     guard let preset = Preset.preset(id: presetID) else {
-        print("❌ Unknown preset: \(presetID) (use 720p, 1080p, 2k, 4k, 5k, ipad, mbp16, or 3440)")
+        print(
+            "❌ Unknown preset: \(presetID) " +
+            "(use 720p, 1080p, 2k, 4k, 5k, ipad, mbp15, mbp16, or 3440)"
+        )
+        exit(2)
+    }
+    runSelfTest(preset: preset, hold: hold)
+}
+
+/// `--selftest-custom <width> <height> [--hold <seconds>]`
+///
+/// Exercises the same custom-preset path as the Custom Resolution dialog,
+/// using the current saved Scale preference (1× or 2×).
+private func runCustomSelfTest(_ arguments: [String], at index: Int) -> Never {
+    guard arguments.count > index + 2,
+          let width = Int(arguments[index + 1]),
+          let height = Int(arguments[index + 2]) else {
+        print("❌ Usage: ResSwitch --selftest-custom <width> <height> [--hold <seconds>]")
         exit(2)
     }
 
+    let controller = VirtualDisplayController.shared
+    let hiDPI = controller.scaleMode == .hiDPI
+    guard let preset = Preset.custom(width: width, height: height, hiDPI: hiDPI) else {
+        print("❌ Invalid custom size \(width)×\(height)")
+        if case .failure(let error) = CustomResolution.validate(
+            width: width,
+            height: height,
+            hiDPI: hiDPI
+        ) {
+            print("   \(error.localizedDescription)")
+        }
+        exit(2)
+    }
+    runSelfTest(preset: preset, hold: holdArgument(arguments))
+}
+
+private func runSelfTest(preset: Preset, hold: TimeInterval) -> Never {
     let controller = VirtualDisplayController.shared
     let scale = preset.usesHiDPI(for: controller.scaleMode) ? "2×" : "1×"
 
@@ -130,7 +172,9 @@ private func runSelfTest(presetID: String, hold: TimeInterval) -> Never {
         }
     }
 
-    let deadline = Date().addingTimeInterval(25)
+    // The create/settle path can take a few seconds, and --hold deliberately
+    // delays the release; keep the timeout above both.
+    let deadline = Date().addingTimeInterval(25 + hold)
     while !finished, Date() < deadline {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     }

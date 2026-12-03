@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>macOS 菜单栏里的虚拟显示器分辨率切换工具</strong><br>
-  一键创建 720p / 1080p / 2K / 4K / 5K / iPad Pro / MacBook Pro 16″ / 带鱼屏虚拟屏，<br>
+  一键创建 720p / 1080p / 2K / 4K / 5K / iPad Pro / MacBook Pro 15″ / MacBook Pro 16″ / 带鱼屏虚拟屏，<br>
   或输入任意自定义分辨率。不接管物理显示器，不改系统设置，不联网。
 </p>
 
@@ -18,7 +18,7 @@
 
 > A tiny macOS menu bar utility for switching virtual display resolutions — from 720p to 5K, plus any custom size.
 >
-> **最新版本 1.0.9**：新增 `Custom Resolution…` 自定义分辨率，范围 1024×720–7680×4320。详见 [CHANGELOG](CHANGELOG.md)。
+> **最新版本 1.0.10**：新增 **MacBook Pro 15″（2880×1800）2× 预设**，自定义分辨率也支持 2× HiDPI。详见 [CHANGELOG](CHANGELOG.md)。
 
 ## 为什么用它
 
@@ -30,13 +30,15 @@
 
 ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像素工作，用完随时释放。它不会修改物理显示器的分辨率，也不会关闭物理屏。
 
+典型例子是 15 英寸 MacBook Pro（2016–2019）：原生屏是 2880×1800，macOS 默认“看起来像 1440×900”。远程时如果虚拟屏设成 2880×1800 1×，像素对上了但 UI 只有一半大；设成 1440×900 1×，UI 正常但远程端要放大 2 倍，画面就糊了。只有 **2880×1800 的 2×** 能同时做到：输出给远程端 2880×1800 像素，桌面逻辑尺寸仍是 1440×900。
+
 ## 功能
 
-- **8 个内置预设 + 自定义尺寸**：覆盖 720p 到 5K，以及 iPad Pro、MacBook Pro 16″、Ultrawide。
-- **两种缩放**：`2×` 原生 HiDPI（4K / 5K / iPad / MacBook Pro 16″），或 `1×` 点对点。
+- **9 个内置预设 + 自定义尺寸**：覆盖 720p 到 5K，以及 iPad Pro、MacBook Pro 15″/16″、Ultrawide。
+- **两种缩放**：`2×` 原生 HiDPI（4K / 5K / iPad / MacBook Pro 15″ / MacBook Pro 16″ / 尺寸合适的自定义屏），或 `1×` 点对点。
 - **菜单栏常驻**：无 Dock 图标；点击预设即可创建或切换。
 - **安全释放**：退出 App 自动释放；虚拟屏是唯一在线屏时，关闭/退出前会二次确认。
-- **只读诊断**：`--list` 查看当前显示器和模式；`--selftest` 创建测试屏并自动释放。
+- **只读诊断**：`--list` 查看当前显示器和模式；`--selftest` / `--selftest-custom` 创建测试屏并自动释放。
 - **本地优先**：不联网、不请求辅助功能/屏幕录制、不收集任何数据。
 
 ## 界面
@@ -48,9 +50,9 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 
 ## 预设
 
-默认 `Scale › 2×`（仅作用于 4K / 5K / iPad / MacBook Pro 16″；其余为 1×）：
+默认 `Scale › 2×`（作用于 4K / 5K / iPad / MacBook Pro 15″ / MacBook Pro 16″，以及尺寸合适的自定义屏；其余为 1×）：
 
-| 预设 | 物理像素 | 2× 逻辑尺寸 |
+| 预设 | 客户端像素 | 2× 逻辑尺寸 |
 | --- | ---: | ---: |
 | 720p | 1280×720 | —（1×） |
 | 1080p | 1920×1080 | —（1×） |
@@ -58,17 +60,20 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 | 4K | 3840×2160 | 1920×1080 |
 | 5K | 5120×2880 | 2560×1440 |
 | iPad Pro 2018 | 2732×2048 | 1366×1024 |
+| MacBook Pro 15″ | 2880×1800 | 1440×900 |
 | MacBook Pro 16″ | 3456×2234 | 1728×1117 |
 | Ultrawide | 3440×1440 | —（1×） |
-| Custom | 1024–7680 × 720–4320 | —（1×） |
+| Custom | 1024–7680 × 720–4320 | 1024×720 起（像素需 ≥2048×1440） |
+
+`MacBook Pro 15″` 预设的 2× 逻辑尺寸正好是 15 英寸面板的默认观感 1440×900。远程端是 2880×1800 的 MacBook Pro 时选它，画面 1:1，UI 大小也正常。
 
 切换到 `Scale › 1×` 后，所有预设都按帧缓冲 1:1 运行。4K 还可以在「系统设置 › 显示器」里调整为 1680×945、1600×900、1440×810、1280×720 等 2× 观感尺寸。
 
-> ResSwitch 匹配的是“客户端像素”：远程端按表中的物理像素推流时，画面刚好铺满。
+> ResSwitch 匹配的是“客户端像素”：远程端按表中的像素推流时，画面刚好铺满。
 
 ## 安装
 
-1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.9.zip`
+1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.10.zip`
 2. 解压，把 `ResSwitch.app` 拖进「应用程序」
 3. 双击打开
 
@@ -86,7 +91,7 @@ App 使用 ad-hoc 签名，没有经过 Apple 公证。首次打开若提示“�
 ## 使用
 
 1. 打开 ResSwitch，菜单栏会出现一个显示器图标。
-2. 点图标，选择预设，或点 `Custom Resolution…` 输入宽高。
+2. 点图标，选择预设，或点 `Custom Resolution…` 输入宽高；2880×1800 的 15 英寸 MacBook Pro 客户端直接选 `MacBook Pro 15″`。
 3. 等待 2–4 秒，虚拟屏创建完成，当前预设打勾。
 4. 再点其他预设即可切换；点 `Close Virtual Display` 释放。
 5. 如果虚拟屏是当前唯一的屏幕，关闭或退出前会先弹出确认。
@@ -105,6 +110,7 @@ On · 3840×2160
   ✓ 4K · 3840×2160
     5K · 5120×2880
     iPad Pro 2018 · 2732×2048
+    MacBook Pro 15″ · 2880×1800
     MacBook Pro 16″ · 3456×2234
     Ultrawide · 3440×1440
     Custom Resolution…
@@ -122,12 +128,15 @@ Quit ResSwitch
 
 ## 自定义分辨率
 
-`Custom Resolution…` 接受宽 **1024–7680**、高 **720–4320** 的任意 1× 尺寸：
+`Custom Resolution…` 接受客户端像素宽 **1024–7680**、高 **720–4320**，并可勾选 **HiDPI (2×)**：
 
-- 适合带鱼屏、竖屏或远程端特殊分辨率；
-- 固定点对点 1×，创建后状态行显示实际像素；
-- 会记住上一次输入的自定义尺寸；
-- 比 1024×720 更窄或更矮的尺寸会被拒绝，避免桌面 UI 和菜单栏放不下。
+- **1×**：逻辑尺寸 = 像素尺寸，最直接的点对点；最小 1024×720；
+- **2×**：逻辑尺寸 = 像素尺寸 ÷ 2，UI 按半尺寸渲染；最小 2048×1440，且宽高必须是偶数；
+- 例如 2880×1800 + 2× → 桌面看起来像 1440×900，输出给远程端仍是 2880×1800；
+- 对话框会实时预览 `Looks like … pt · … px backing`；
+- 这里的缩放选择和菜单里的 `Scale` 是同一个全局偏好；创建后仍可用菜单在 1×/2× 间切换，尺寸不支持 2× 时会提示；
+- 适合带鱼屏、竖屏或远程端特殊分辨率；会记住上一次输入的自定义尺寸；
+- 比最小尺寸更窄/更矮，或 2× 下不是偶数的尺寸会被拒绝，避免桌面 UI 和菜单栏放不下或无法点对点。
 
 ## 配合远程工具
 
@@ -136,7 +145,8 @@ ResSwitch 创建的是标准 macOS 虚拟显示器。远程工具（如 UU 远�
 ```text
 ResSwitch · 1080p
 ResSwitch · 4K
-ResSwitch · Custom 2560×1440
+ResSwitch · MacBook Pro 15″
+ResSwitch · Custom 2880×1800
 ```
 
 在远程端选择对应的虚拟屏即可。若远程工具自己也会维护虚拟屏，创建或切换时画面可能闪一下、短暂重连，属于正常现象。
@@ -148,10 +158,11 @@ ResSwitch · Custom 2560×1440
 ```bash
 ./ResSwitch.app/Contents/MacOS/ResSwitch --version
 ./ResSwitch.app/Contents/MacOS/ResSwitch --list
-./ResSwitch.app/Contents/MacOS/ResSwitch --selftest 4k
+./ResSwitch.app/Contents/MacOS/ResSwitch --selftest mbp15
+./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800
 ```
 
-`--list` 只读，不会创建虚拟屏；`--selftest` 会短暂创建一块测试屏，然后自动释放。
+`--list` 只读，不会创建虚拟屏；`--selftest` / `--selftest-custom` 会短暂创建一块测试屏，然后自动释放。自定义自检使用当前保存的 `Scale` 设置。
 
 ## 构建
 
@@ -165,7 +176,7 @@ ResSwitch · Custom 2560×1440
 
 ```text
 dist/ResSwitch.app
-dist/ResSwitch-1.0.9.zip
+dist/ResSwitch-1.0.10.zip
 ```
 
 ## 已知限制

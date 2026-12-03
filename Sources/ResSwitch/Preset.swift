@@ -146,6 +146,18 @@ struct Preset: Identifiable, Hashable {
         Preset(id: "5k", name: "5K", width: 5120, height: 2880, supportsHiDPI: true, hiDPIPixelsPerInch: 218),
         // iPad Pro 12.9" 2018; 2x mode looks like 1366×1024
         Preset(id: "ipad", name: "iPad Pro 2018", width: 2732, height: 2048, supportsHiDPI: true, hiDPIPixelsPerInch: 264),
+        // MacBook Pro 15" 2016–2019; 2880×1800 native, 2x mode looks like
+        // 1440×900, which is the panel's default "looks like" size. This is
+        // the preset a 15" MacBook Pro remote client needs for 1:1 pixels,
+        // because 1x would make the UI tiny on a ~220 PPI panel.
+        Preset(
+            id: "mbp15",
+            name: "MacBook Pro 15″",
+            width: 2880,
+            height: 1800,
+            supportsHiDPI: true,
+            hiDPIPixelsPerInch: 220.5
+        ),
         // MacBook Pro 16" 2021 (M1 Pro/Max); 2x mode looks like 1728×1117
         Preset(id: "mbp16", name: "MacBook Pro 16″", width: 3456, height: 2234, supportsHiDPI: true, hiDPIPixelsPerInch: 254),
         // 34" 3440×1440, 1x
@@ -158,10 +170,14 @@ struct Preset: Identifiable, Hashable {
 
     static let customID = "custom"
 
-    /// Creates a custom 1× preset. Returns nil when the requested size is
-    /// outside the safe range enforced by `CustomResolution`.
-    static func custom(width: Int, height: Int) -> Preset? {
-        guard CustomResolution.isValid(width: width, height: height) else {
+    /// Creates a custom preset. Returns nil when the requested size is outside
+    /// the safe range enforced by `CustomResolution`.
+    ///
+    /// `hiDPI` selects the initial mode. Even sizes that are large enough also
+    /// keep `supportsHiDPI` set, so the Scale menu can switch the same custom
+    /// display between 1× and 2× later. Odd or small custom sizes stay 1× only.
+    static func custom(width: Int, height: Int, hiDPI: Bool) -> Preset? {
+        guard CustomResolution.isValid(width: width, height: height, hiDPI: hiDPI) else {
             return nil
         }
         return Preset(
@@ -169,8 +185,8 @@ struct Preset: Identifiable, Hashable {
             name: "Custom",
             width: width,
             height: height,
-            supportsHiDPI: false,
-            hiDPIPixelsPerInch: 110,
+            supportsHiDPI: CustomResolution.isValid(width: width, height: height, hiDPI: true),
+            hiDPIPixelsPerInch: CustomResolution.panelPixelsPerInch,
             pointPerfectPixelsPerInch: CustomResolution.panelPixelsPerInch
         )
     }

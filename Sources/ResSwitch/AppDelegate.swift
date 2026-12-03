@@ -128,7 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keyEquivalent: ""
         )
         customItem.target = self
-        customItem.toolTip = "Enter any size from 1024×720 to 7680×4320 (1×)"
+        customItem.toolTip = "Any client size from 1024×720 to 7680×4320; optional 2× HiDPI"
         menu.addItem(customItem)
 
         menu.addItem(.separator())
@@ -281,32 +281,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let initial = initialCustomSize()
         let dialog = CustomResolutionWindowController(
             initialWidth: initial.width,
-            initialHeight: initial.height
+            initialHeight: initial.height,
+            initialScale: controller.scaleMode
         )
         guard let size = dialog.run() else { return }
 
         UserDefaults.standard.set(size.width, forKey: "customWidth")
         UserDefaults.standard.set(size.height, forKey: "customHeight")
 
-        guard let preset = Preset.custom(width: size.width, height: size.height) else {
-            NSLog("ResSwitch: refusing invalid custom resolution \(size.width)×\(size.height)")
+        guard let preset = Preset.custom(
+            width: size.width,
+            height: size.height,
+            hiDPI: size.hiDPI
+        ) else {
+            NSLog(
+                "ResSwitch: refusing invalid custom resolution " +
+                "\(size.width)×\(size.height) hiDPI=\(size.hiDPI)"
+            )
             return
         }
 
-        controller.apply(preset) { [weak self] result in
+        // The dialog's scale choice is the same global preference as the
+        // Scale menu. Applying it before the new preset avoids an extra
+        // display switch on the old preset.
+        let scale: ScaleMode = size.hiDPI ? .hiDPI : .pointPerfect
+        controller.setScaleMode(scale, reapplyActiveDisplay: false) { [weak self] result in
+            guard let self else { return }
             if case .failure(let error) = result {
-                self?.present(error: error)
+                self.present(error: error)
+                return
+            }
+            self.controller.apply(preset) { [weak self] result in
+                if case .failure(let error) = result {
+                    self?.present(error: error)
+                }
             }
         }
     }
 
     /// Last accepted custom size, or the active preset's pixel size when no
-    /// custom size has been entered yet.
+    /// custom size has been entered yet. Sizes are stored as client pixels;
+    /// a 2× display's logical size is derived from them.
     private func initialCustomSize() -> (width: Int, height: Int) {
         let defaults = UserDefaults.standard
         if let width = defaults.object(forKey: "customWidth") as? Int,
            let height = defaults.object(forKey: "customHeight") as? Int,
-           CustomResolution.isValid(width: width, height: height) {
+           CustomResolution.isValid(width: width, height: height, hiDPI: false) {
             return (width, height)
         }
         if let active = controller.activePreset {

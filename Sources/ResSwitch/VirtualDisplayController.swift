@@ -10,6 +10,7 @@ enum VirtualDisplayError: LocalizedError {
     case modeNotApplied
     case lastDisplay
     case terminating
+    case customHiDPIUnsupported
 
     var errorDescription: String? {
         switch self {
@@ -27,6 +28,8 @@ enum VirtualDisplayError: LocalizedError {
             return "This is the only display"
         case .terminating:
             return "ResSwitch is quitting"
+        case .customHiDPIUnsupported:
+            return "This custom size can't do 2×"
         }
     }
 
@@ -44,6 +47,9 @@ enum VirtualDisplayError: LocalizedError {
             return "Connect a display first."
         case .terminating:
             return "Wait for it to finish."
+        case .customHiDPIUnsupported:
+            return "Open Custom Resolution… and use an even width and height of at " +
+                "least 2048×1440 px, or switch Scale to 1×."
         }
     }
 }
@@ -272,8 +278,13 @@ final class VirtualDisplayController {
         }
     }
 
+    /// Updates the global scale preference. When `reapplyActiveDisplay` is
+    /// true and a virtual display is active, it is rebuilt at the new scale;
+    /// the custom-resolution dialog passes false because it is about to apply
+    /// a new preset itself and does not want an extra display switch.
     func setScaleMode(
         _ mode: ScaleMode,
+        reapplyActiveDisplay: Bool = true,
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
         dispatchPrecondition(condition: .onQueue(.main))
@@ -291,10 +302,22 @@ final class VirtualDisplayController {
             return
         }
 
+        // A custom size is 1×-only when it is odd or below the 2× pixel floor
+        // (2048×1440). Refuse the switch instead of showing "2×" in the menu
+        // while the display quietly stays at 1×.
+        if reapplyActiveDisplay,
+           mode == .hiDPI,
+           let preset = activePreset,
+           preset.isCustom,
+           !preset.supportsHiDPI {
+            completion(.failure(VirtualDisplayError.customHiDPIUnsupported))
+            return
+        }
+
         scaleMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "scaleMode")
 
-        if let preset = activePreset, display != nil {
+        if reapplyActiveDisplay, let preset = activePreset, display != nil {
             apply(preset, force: true, completion: completion)
         } else {
             stateDidChange?()

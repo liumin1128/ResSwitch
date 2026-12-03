@@ -2,61 +2,107 @@ import Foundation
 
 /// Bounds and validation for user-entered custom virtual-display resolutions.
 ///
-/// The floor is 1024×720. The width keeps the classic 1024-pixel macOS
-/// desktop minimum, and the height matches the lowest built-in preset (720p).
-/// This allows both 1024×768 and 1280×720 while rejecting narrower or shorter
-/// modes such as 1024×600 and 800×600, where the desktop UI and the menu bar
-/// stop fitting reliably. A virtual display that is the only screen at such a
-/// size can leave a remote Mac effectively unusable, so ResSwitch refuses to
-/// create one.
+/// Width and height are always the *client pixels* (the framebuffer the remote
+/// client receives). With HiDPI enabled the logical desktop is half that size
+/// and the display uses a 2x backing store, so a 2880×1800 client resolution
+/// produces a crisp 2880×1800 image with a native-sized 1440×900 desktop.
+///
+/// The floor is 1024×720 logical. That is also the 1× pixel floor: it keeps the
+/// classic 1024-pixel macOS desktop minimum and matches the lowest built-in
+/// preset (720p). 2× keeps the same logical floor, so its pixel floor is
+/// 2048×1440. This allows both 1024×768 and 1280×720 at 1× while rejecting
+/// narrower or shorter modes such as 1024×600 and 800×600, where the desktop
+/// UI and the menu bar stop fitting reliably. A virtual display that is the
+/// only screen at such a size can leave a remote Mac effectively unusable, so
+/// ResSwitch refuses to create one.
+///
+/// 2× also requires even dimensions: the backing store is exactly twice the
+/// logical size, and a 1-pixel remainder would mean the display cannot be
+/// point-perfect.
 enum CustomResolution {
     static let minimumWidth = 1024
     static let minimumHeight = 720
     static let maximumWidth = 7680
     static let maximumHeight = 4320
 
-    /// Panel density used for custom point-perfect displays.
+    /// Pixel floors for 2×: the same logical floors as 1×, doubled.
+    static let hiDPIMinimumWidth = minimumWidth * 2
+    static let hiDPIMinimumHeight = minimumHeight * 2
+
+    /// Panel density used for custom displays.
     ///
     /// This is the same 27-inch 4K density used by the 4K preset. If macOS
     /// decides to bring the display up at half size first, that mode is still
-    /// about 81 DPI, above the ~72 DPI activation floor. The requested 1× mode
+    /// about 81 DPI, above the ~72 DPI activation floor. The requested mode
     /// is applied by the mode helper afterwards, like the built-in 4K/5K
     /// presets.
     static let panelPixelsPerInch = 163.0
 
+    /// A validated custom size. `width`/`height` are client pixels; `hiDPI`
+    /// selects a 2x backing store with half-sized logical points.
+    struct Size: Equatable {
+        let width: Int
+        let height: Int
+        let hiDPI: Bool
+
+        var logicalWidth: Int { hiDPI ? width / 2 : width }
+        var logicalHeight: Int { hiDPI ? height / 2 : height }
+    }
+
     enum ValidationError: LocalizedError, Equatable {
         case notAWholeNumber
-        case widthTooSmall
-        case heightTooSmall
+        case widthTooSmall(hiDPI: Bool)
+        case heightTooSmall(hiDPI: Bool)
         case widthTooLarge
         case heightTooLarge
+        case hiDPIRequiresEvenSize
 
         var errorDescription: String? {
             switch self {
             case .notAWholeNumber:
                 return "Enter width and height as whole numbers."
-            case .widthTooSmall:
+            case .widthTooSmall(let hiDPI):
+                if hiDPI {
+                    return "2× width must be at least \(CustomResolution.hiDPIMinimumWidth) px " +
+                        "(\(CustomResolution.minimumWidth) pt)."
+                }
                 return "Width must be at least \(CustomResolution.minimumWidth) px."
-            case .heightTooSmall:
+            case .heightTooSmall(let hiDPI):
+                if hiDPI {
+                    return "2× height must be at least \(CustomResolution.hiDPIMinimumHeight) px " +
+                        "(\(CustomResolution.minimumHeight) pt)."
+                }
                 return "Height must be at least \(CustomResolution.minimumHeight) px (720p)."
             case .widthTooLarge:
                 return "Width must be at most \(CustomResolution.maximumWidth) px."
             case .heightTooLarge:
                 return "Height must be at most \(CustomResolution.maximumHeight) px."
+            case .hiDPIRequiresEvenSize:
+                return "2× needs an even width and height (for example 2880×1800)."
             }
         }
     }
 
-    static func validate(width: Int, height: Int) -> Result<Void, ValidationError> {
-        if width < minimumWidth { return .failure(.widthTooSmall) }
-        if height < minimumHeight { return .failure(.heightTooSmall) }
+    static func validate(
+        width: Int,
+        height: Int,
+        hiDPI: Bool
+    ) -> Result<Size, ValidationError> {
+        let minimumW = hiDPI ? hiDPIMinimumWidth : minimumWidth
+        let minimumH = hiDPI ? hiDPIMinimumHeight : minimumHeight
+
+        if width < minimumW { return .failure(.widthTooSmall(hiDPI: hiDPI)) }
+        if height < minimumH { return .failure(.heightTooSmall(hiDPI: hiDPI)) }
         if width > maximumWidth { return .failure(.widthTooLarge) }
         if height > maximumHeight { return .failure(.heightTooLarge) }
-        return .success(())
+        if hiDPI, !width.isMultiple(of: 2) || !height.isMultiple(of: 2) {
+            return .failure(.hiDPIRequiresEvenSize)
+        }
+        return .success(Size(width: width, height: height, hiDPI: hiDPI))
     }
 
-    static func isValid(width: Int, height: Int) -> Bool {
-        if case .success = validate(width: width, height: height) {
+    static func isValid(width: Int, height: Int, hiDPI: Bool) -> Bool {
+        if case .success = validate(width: width, height: height, hiDPI: hiDPI) {
             return true
         }
         return false
@@ -64,8 +110,9 @@ enum CustomResolution {
 
     static func validate(
         widthText: String,
-        heightText: String
-    ) -> Result<(width: Int, height: Int), ValidationError> {
+        heightText: String,
+        hiDPI: Bool
+    ) -> Result<Size, ValidationError> {
         let widthText = widthText.trimmingCharacters(in: .whitespacesAndNewlines)
         let heightText = heightText.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -73,11 +120,6 @@ enum CustomResolution {
             return .failure(.notAWholeNumber)
         }
 
-        switch validate(width: width, height: height) {
-        case .success:
-            return .success((width, height))
-        case .failure(let error):
-            return .failure(error)
-        }
+        return validate(width: width, height: height, hiDPI: hiDPI)
     }
 }
