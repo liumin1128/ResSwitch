@@ -35,8 +35,7 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
         mode: Mode,
         initialName: String,
         initialWidth: Int,
-        initialHeight: Int,
-        initialScale: ScaleMode
+        initialHeight: Int
     ) {
         self.mode = mode
 
@@ -51,7 +50,11 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
         let name = editing?.name ?? initialName
         let width = editing?.width ?? initialWidth
         let height = editing?.height ?? initialHeight
-        let hiDPI = editing?.hiDPI ?? (initialScale == .hiDPI)
+        // There is no global Scale preference anymore. New custom resolutions
+        // start at 2× when that is valid for the size, otherwise at 1×; the
+        // user can still toggle the checkbox.
+        let hiDPI = editing?.hiDPI ??
+            CustomResolution.isValid(width: initialWidth, height: initialHeight, hiDPI: true)
 
         let contentRect = NSRect(x: 0, y: 0, width: 380, height: 340)
         window = NSWindow(
@@ -197,8 +200,7 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
             mode: .edit(definition),
             initialName: definition.name,
             initialWidth: definition.width,
-            initialHeight: definition.height,
-            initialScale: definition.hiDPI ? .hiDPI : .pointPerfect
+            initialHeight: definition.height
         )
     }
 

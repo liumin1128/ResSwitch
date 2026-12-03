@@ -1,24 +1,18 @@
 import CoreGraphics
 import Foundation
 
-/// How the physical pixels are mapped onto a logical desktop.
-enum ScaleMode: String, CaseIterable {
+/// How a preset maps client pixels onto logical desktop points.
+enum ScaleMode: String {
     /// One desktop point per physical pixel. The remote client receives an
     /// exact 1:1 image; UI is as small as it would be on the equivalent
     /// physical monitor running at 1x.
     case pointPerfect
 
-    /// 2x rendering for the presets that benefit from it (4K, iPad).
-    /// The framebuffer is still the full client pixel size (1:1), but the
-    /// logical desktop is half the pixel size, so UI is native-sized.
+    /// 2x rendering for the presets that benefit from it (4K, iPad, the
+    /// MacBook Pro panels). The framebuffer is still the full client pixel
+    /// size (1:1), but the logical desktop is half the pixel size, so UI is
+    /// native-sized.
     case hiDPI
-
-    var title: String {
-        switch self {
-        case .pointPerfect: return "1×"
-        case .hiDPI: return "2×"
-        }
-    }
 }
 
 /// A client-resolution preset.
@@ -31,7 +25,8 @@ struct Preset: Identifiable, Hashable {
     let name: String
     let width: Int
     let height: Int
-    /// Whether this preset uses 2x when the user selects "2×".
+    /// Whether a built-in preset prefers 2x. Custom definitions set
+    /// `fixedScaleMode` instead.
     let supportsHiDPI: Bool
     /// Real-world density for the HiDPI mode, used so macOS picks the intended
     /// default mode. Point-perfect mode uses `pointPerfectPixelsPerInch` below.
@@ -48,25 +43,29 @@ struct Preset: Identifiable, Hashable {
     /// Stable ID of a saved custom resolution. Nil for built-in presets and for
     /// the unnamed custom preset used by the CLI self-test.
     var customKey: String? = nil
+    /// The scale a custom definition always uses. Nil for built-in presets,
+    /// which derive it from `supportsHiDPI`.
+    var fixedScaleMode: ScaleMode? = nil
 
-    func usesHiDPI(for mode: ScaleMode) -> Bool {
-        mode == .hiDPI && supportsHiDPI
+    /// The scale this preset always uses. Built-in 4K/5K/iPad/MacBook Pro
+    /// presets default to 2×; 720p/1080p/2K/Ultrawide default to 1×. Saved
+    /// custom definitions carry their own saved scale.
+    var scaleMode: ScaleMode {
+        fixedScaleMode ?? (supportsHiDPI ? .hiDPI : .pointPerfect)
     }
 
-    func logicalWidth(for mode: ScaleMode) -> Int {
-        usesHiDPI(for: mode) ? width / 2 : width
-    }
+    var usesHiDPI: Bool { scaleMode == .hiDPI }
 
-    func logicalHeight(for mode: ScaleMode) -> Int {
-        usesHiDPI(for: mode) ? height / 2 : height
-    }
+    var logicalWidth: Int { usesHiDPI ? width / 2 : width }
+
+    var logicalHeight: Int { usesHiDPI ? height / 2 : height }
 
     /// Sizes passed to the virtual display. The first entry is the preset's own
     /// logical size and the one macOS selects by default. HiDPI presets may add
     /// smaller "looks like" sizes for UI-scale adjustment.
-    func modeSizes(for mode: ScaleMode) -> [CGSize] {
-        let base = CGSize(width: logicalWidth(for: mode), height: logicalHeight(for: mode))
-        guard usesHiDPI(for: mode) else { return [base] }
+    var modeSizes: [CGSize] {
+        let base = CGSize(width: logicalWidth, height: logicalHeight)
+        guard usesHiDPI else { return [base] }
         return [base] + hiDPIExtraSizes
     }
 
@@ -96,8 +95,8 @@ struct Preset: Identifiable, Hashable {
     /// the preset's real density (27" 4K/5K, 12.9" iPad) so macOS picks the
     /// intended 2x mode. A minimum area of 200 cm² avoids a macOS 26
     /// online-detection quirk.
-    func sizeInMillimeters(for mode: ScaleMode) -> CGSize {
-        let ppi = usesHiDPI(for: mode) ? hiDPIPixelsPerInch : pointPerfectPixelsPerInch
+    func sizeInMillimeters() -> CGSize {
+        let ppi = usesHiDPI ? hiDPIPixelsPerInch : pointPerfectPixelsPerInch
         var w = Double(width) / ppi * 25.4
         var h = Double(height) / ppi * 25.4
 
@@ -109,7 +108,7 @@ struct Preset: Identifiable, Hashable {
         // is 55 DPI, and the display stays inactive forever). Cap the declared
         // width of 4K-class 1x panels; the requested mode is then applied
         // explicitly after the display is online.
-        if !usesHiDPI(for: mode), width >= 3840 {
+        if !usesHiDPI, width >= 3840 {
             let maxOneXPanelWidthMM = 600.0
             if w > maxOneXPanelWidthMM {
                 h *= maxOneXPanelWidthMM / w
@@ -179,9 +178,8 @@ struct Preset: Identifiable, Hashable {
     /// Creates a custom preset. Returns nil when the requested size is outside
     /// the safe range enforced by `CustomResolution`.
     ///
-    /// `hiDPI` selects the initial mode. Even sizes that are large enough also
-    /// keep `supportsHiDPI` set, so the Scale menu can switch the same custom
-    /// display between 1× and 2× later. Odd or small custom sizes stay 1× only.
+    /// `hiDPI` fixes the display's scale. There is no global Scale switch any
+    /// more; to get the other variant, create a separate custom definition.
     static func custom(width: Int, height: Int, hiDPI: Bool) -> Preset? {
         guard CustomResolution.isValid(width: width, height: height, hiDPI: hiDPI) else {
             return nil
@@ -191,9 +189,11 @@ struct Preset: Identifiable, Hashable {
             name: "Custom",
             width: width,
             height: height,
-            supportsHiDPI: CustomResolution.isValid(width: width, height: height, hiDPI: true),
+            supportsHiDPI: hiDPI,
             hiDPIPixelsPerInch: CustomResolution.panelPixelsPerInch,
-            pointPerfectPixelsPerInch: CustomResolution.panelPixelsPerInch
+            pointPerfectPixelsPerInch: CustomResolution.panelPixelsPerInch,
+            hiDPIExtraSizes: [],
+            fixedScaleMode: hiDPI ? .hiDPI : .pointPerfect
         )
     }
 
@@ -217,15 +217,12 @@ struct Preset: Identifiable, Hashable {
             name: name,
             width: definition.width,
             height: definition.height,
-            supportsHiDPI: CustomResolution.isValid(
-                width: definition.width,
-                height: definition.height,
-                hiDPI: true
-            ),
+            supportsHiDPI: definition.hiDPI,
             hiDPIPixelsPerInch: CustomResolution.panelPixelsPerInch,
             pointPerfectPixelsPerInch: CustomResolution.panelPixelsPerInch,
             hiDPIExtraSizes: [],
-            customKey: definition.id
+            customKey: definition.id,
+            fixedScaleMode: definition.hiDPI ? .hiDPI : .pointPerfect
         )
     }
 

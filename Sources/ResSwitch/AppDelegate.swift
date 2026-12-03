@@ -6,8 +6,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var statusMenuItem: NSMenuItem!
     private var presetItems: [String: NSMenuItem] = [:]
-    private var pointPerfectItem: NSMenuItem!
-    private var hiDPIItem: NSMenuItem!
     private var closeMenuItem: NSMenuItem!
     private var quitItem: NSMenuItem!
     private var customResolutionsItem: NSMenuItem!
@@ -136,28 +134,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        let scaleMenuItem = NSMenuItem(title: "Scale", action: nil, keyEquivalent: "")
-        let scaleSubmenu = NSMenu()
-        pointPerfectItem = NSMenuItem(
-            title: ScaleMode.pointPerfect.title,
-            action: #selector(selectPointPerfect),
-            keyEquivalent: ""
-        )
-        pointPerfectItem.target = self
-        scaleSubmenu.addItem(pointPerfectItem)
-
-        hiDPIItem = NSMenuItem(
-            title: ScaleMode.hiDPI.title,
-            action: #selector(selectHiDPI),
-            keyEquivalent: ""
-        )
-        hiDPIItem.target = self
-        scaleSubmenu.addItem(hiDPIItem)
-        scaleMenuItem.submenu = scaleSubmenu
-        menu.addItem(scaleMenuItem)
-
-        menu.addItem(.separator())
-
         closeMenuItem = NSMenuItem(
             title: "Close Virtual Display",
             action: #selector(closeVirtualDisplay),
@@ -210,11 +186,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         refreshCustomResolutionsMenu(locked: locked)
-
-        pointPerfectItem.state = (controller.scaleMode == .pointPerfect) ? .on : .off
-        hiDPIItem.state = (controller.scaleMode == .hiDPI) ? .on : .off
-        pointPerfectItem.isEnabled = !locked
-        hiDPIItem.isEnabled = !locked
 
         closeMenuItem.isEnabled = controller.canClose
 
@@ -343,22 +314,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func selectPointPerfect() {
-        setScaleMode(.pointPerfect)
-    }
-
-    @objc private func selectHiDPI() {
-        setScaleMode(.hiDPI)
-    }
-
-    private func setScaleMode(_ mode: ScaleMode) {
-        controller.setScaleMode(mode) { [weak self] result in
-            if case .failure(let error) = result {
-                self?.present(error: error)
-            }
-        }
-    }
-
     // MARK: - Custom resolutions
 
     @objc private func showNewCustomResolution() {
@@ -420,8 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 mode: .create,
                 initialName: suggestedCustomName(),
                 initialWidth: initial.width,
-                initialHeight: initial.height,
-                initialScale: controller.scaleMode
+                initialHeight: initial.height
             )
         }
 
@@ -435,8 +389,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyCustomResolution(result)
     }
 
-    /// Applies a saved custom resolution: selects its HiDPI preference and then
-    /// builds the display. The menu's Scale choices remain a global preference.
+    /// Applies a saved custom resolution using the HiDPI preference stored in
+    /// the definition. There is no global Scale switch any more.
     private func applyCustomResolution(_ definition: CustomResolutionDefinition) {
         guard let preset = Preset.custom(definition: definition) else {
             NSLog(
@@ -450,17 +404,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         UserDefaults.standard.set(definition.width, forKey: "customWidth")
         UserDefaults.standard.set(definition.height, forKey: "customHeight")
 
-        let scale: ScaleMode = definition.hiDPI ? .hiDPI : .pointPerfect
-        controller.setScaleMode(scale, reapplyActiveDisplay: false) { [weak self] result in
-            guard let self else { return }
+        controller.apply(preset) { [weak self] result in
             if case .failure(let error) = result {
-                self.present(error: error)
-                return
-            }
-            self.controller.apply(preset) { [weak self] result in
-                if case .failure(let error) = result {
-                    self?.present(error: error)
-                }
+                self?.present(error: error)
             }
         }
     }

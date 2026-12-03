@@ -1,10 +1,6 @@
 # ResSwitch
 
 <p align="center">
-  <img src="docs/images/hero.png" width="960" alt="ResSwitch — macOS 菜单栏虚拟显示器切换工具">
-</p>
-
-<p align="center">
   <strong>macOS 菜单栏里的虚拟显示器分辨率切换工具</strong><br>
   一键创建 720p / 1080p / 2K / 4K / 5K / iPad Pro / MacBook Pro 15″ / MacBook Pro 16″ / 带鱼屏虚拟屏，<br>
   或保存任意命名自定义分辨率。不接管物理显示器，不改系统设置，不联网。
@@ -18,7 +14,7 @@
 
 > A tiny macOS menu bar utility for switching virtual display resolutions — from 720p to 5K, plus named custom sizes.
 >
-> **最新版本 1.0.12**：自定义分辨率菜单标题精简为 `名称 · 像素宽高 · HiDPI`，不再显示 `2× → 1440×900` 的逻辑尺寸。详见 [CHANGELOG](CHANGELOG.md)。
+> **最新版本 1.0.13**：移除全局 `Scale` 菜单；内置预设固定使用推荐模式，自定义项严格按自身保存的 HiDPI 应用。详见 [CHANGELOG](CHANGELOG.md)。
 
 ## 为什么用它
 
@@ -36,7 +32,7 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 
 - **9 个内置预设 + 命名自定义分辨率**：覆盖 720p 到 5K，以及 iPad Pro、MacBook Pro 15″/16″、Ultrawide。
 - **自定义分辨率菜单**：`Custom Resolutions` 二级菜单保存名称、客户端像素和 HiDPI；点击即应用，支持编辑和删除。
-- **两种缩放**：`2×` 原生 HiDPI（4K / 5K / iPad / MacBook Pro 15″ / MacBook Pro 16″ / 尺寸合适的自定义屏），或 `1×` 点对点。
+- **固定推荐缩放 + 自定义 HiDPI**：4K / 5K / iPad / MacBook Pro 15″ / 16″ 默认 2×，720p / 1080p / 2K / Ultrawide 为 1×；自定义项单独选择 HiDPI。
 - **菜单栏常驻**：无 Dock 图标；点击预设即可创建或切换。
 - **安全释放**：退出 App 自动释放；虚拟屏是唯一在线屏时，关闭/退出前会二次确认。
 - **只读诊断**：`--list` 查看当前显示器和模式；`--selftest` / `--selftest-custom` 创建测试屏并自动释放。
@@ -45,13 +41,12 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 ## 界面
 
 <p align="center">
-  <img src="docs/images/menu.png" width="300" alt="菜单栏预设菜单">&nbsp;&nbsp;
   <img src="docs/images/custom-resolution.png" width="540" alt="自定义分辨率对话框">
 </p>
 
 ## 预设
 
-默认 `Scale › 2×`（作用于 4K / 5K / iPad / MacBook Pro 15″ / MacBook Pro 16″，以及尺寸合适的自定义屏；其余为 1×）：
+内置预设固定使用推荐模式，不需要手动切换全局缩放：
 
 | 预设 | 客户端像素 | 2× 逻辑尺寸 |
 | --- | ---: | ---: |
@@ -68,13 +63,13 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 
 `MacBook Pro 15″` 预设的 2× 逻辑尺寸正好是 15 英寸面板的默认观感 1440×900。远程端是 2880×1800 的 MacBook Pro 时选它，画面 1:1，UI 大小也正常。
 
-切换到 `Scale › 1×` 后，所有预设都按帧缓冲 1:1 运行。4K 还可以在「系统设置 › 显示器」里调整为 1680×945、1600×900、1440×810、1280×720 等 2× 观感尺寸。
+4K / 5K / iPad / MacBook Pro 面板的 1× 变体可以保存为自定义分辨率（例如 `4K 1× · 3840×2160 · 不勾 HiDPI`）。4K 2× 还可以在「系统设置 › 显示器」里调整为 1680×945、1600×900、1440×810、1280×720 等 2× 观感尺寸。
 
 > ResSwitch 匹配的是“客户端像素”：远程端按表中的像素推流时，画面刚好铺满。
 
 ## 安装
 
-1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.12.zip`
+1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.13.zip`
 2. 解压，把 `ResSwitch.app` 拖进「应用程序」
 3. 双击打开
 
@@ -122,10 +117,6 @@ Custom Resolutions  ▸
     Edit Custom Resolution ▸
     Remove Custom Resolution ▸
 ────────────────────────
-Scale
-    1×
-  ✓ 2×
-────────────────────────
 Close Virtual Display
 ────────────────────────
 Quit ResSwitch
@@ -150,7 +141,7 @@ Quit ResSwitch
 - 名称不能为空、最长 40 个字符，且不能与已有自定义分辨率重名；
 - 自定义项保存在偏好设置中，重启后仍在；删除只移除菜单项，不会关闭当前虚拟屏；
 - 新建或编辑保存后会立即应用该分辨率；之后在菜单里点击该项可再次切换；
-- 应用自定义分辨率时会把全局 `Scale` 切到该项保存的 1×/2×；之后仍可用 `Scale` 菜单在 1×/2× 间切换，尺寸不支持 2× 时会提示；
+- 每个自定义项自己保存 1×/2×，应用时严格按该项；没有全局 `Scale` 开关。同一尺寸的另一种模式需要再建一个自定义项；
 - 适合带鱼屏、竖屏或远程端特殊分辨率；远程端选择 `ResSwitch · <name>` 即可。
 
 ## 配合远程工具
@@ -175,9 +166,10 @@ ResSwitch · 15-inch MacBook Pro
 ./ResSwitch.app/Contents/MacOS/ResSwitch --list
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest mbp15
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800
+./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800 --1x
 ```
 
-`--list` 只读，不会创建虚拟屏；`--selftest` / `--selftest-custom` 会短暂创建一块测试屏，然后自动释放。自定义自检使用当前保存的 `Scale` 设置。
+`--list` 只读，不会创建虚拟屏；`--selftest` / `--selftest-custom` 会短暂创建一块测试屏，然后自动释放。`--selftest-custom` 默认在尺寸支持时使用 2×，加 `--1x` 可测试点对点模式。
 
 ## 构建
 
@@ -191,7 +183,7 @@ ResSwitch · 15-inch MacBook Pro
 
 ```text
 dist/ResSwitch.app
-dist/ResSwitch-1.0.12.zip
+dist/ResSwitch-1.0.13.zip
 ```
 
 ## 已知限制
@@ -199,6 +191,7 @@ dist/ResSwitch-1.0.12.zip
 - 依赖 macOS 私有 `CGVirtualDisplay` 接口，未来系统更新可能失效；
 - 切换是“新建目标屏 → 等待稳定 → 释放旧屏”，会有一次显示拓扑变化；
 - 每块虚拟屏只创建一个主模式；连续快速切换会排队或提示“正在切换”；
+- 4K / 5K / iPad / MacBook Pro 面板的 1× 变体需要用自定义分辨率保存，内置预设不再提供全局 1× 切换；
 - 不处理睡眠唤醒后的自动恢复，唤醒后重新点一次预设即可；
 - **无头部署风险**：如果这台 Mac 没有物理屏，ResSwitch 的虚拟屏就是唯一屏幕。退出/关闭后系统将没有画面，请确保有物理屏、远程工具自身虚拟屏或 SSH 等恢复手段。
 

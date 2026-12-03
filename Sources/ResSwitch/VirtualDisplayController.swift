@@ -10,7 +10,6 @@ enum VirtualDisplayError: LocalizedError {
     case modeNotApplied
     case lastDisplay
     case terminating
-    case customHiDPIUnsupported
 
     var errorDescription: String? {
         switch self {
@@ -28,8 +27,6 @@ enum VirtualDisplayError: LocalizedError {
             return "This is the only display"
         case .terminating:
             return "ResSwitch is quitting"
-        case .customHiDPIUnsupported:
-            return "This custom size can't do 2×"
         }
     }
 
@@ -47,9 +44,6 @@ enum VirtualDisplayError: LocalizedError {
             return "Connect a display first."
         case .terminating:
             return "Wait for it to finish."
-        case .customHiDPIUnsupported:
-            return "Edit this custom resolution with an even width and height of at " +
-                "least 2048×1440 px, or switch Scale to 1×."
         }
     }
 }
@@ -65,9 +59,7 @@ final class VirtualDisplayController {
     static let shared = VirtualDisplayController()
 
     private(set) var activePreset: Preset?
-    private(set) var activeScaleMode: ScaleMode?
     private(set) var displayID: CGDirectDisplayID?
-    private(set) var scaleMode: ScaleMode
     private(set) var isBusy = false {
         didSet { stateDidChange?() }
     }
@@ -95,16 +87,6 @@ final class VirtualDisplayController {
     private let minimumLifetime: TimeInterval = 2.5
 
     private init() {
-        if let raw = UserDefaults.standard.string(forKey: "scaleMode"),
-           let saved = ScaleMode(rawValue: raw) {
-            scaleMode = saved
-        } else {
-            // Native-like default: 2x "looks like" sizes for the presets that
-            // support it (4K looks like 1920×1080 while still outputting
-            // 3840×2160 pixels). 1080p/2K/Ultrawide declare supportsHiDPI=false
-            // and are unaffected.
-            scaleMode = .hiDPI
-        }
         CGDisplayRegisterReconfigurationCallback(displayReconfigurationCallback, nil)
     }
 
@@ -193,7 +175,6 @@ final class VirtualDisplayController {
             self.display = nil
             self.displayID = nil
             self.activePreset = nil
-            self.activeScaleMode = nil
             self.bornAt = nil
             if let stale, let staleBirth {
                 self.retire(stale, bornAt: staleBirth)
@@ -209,7 +190,6 @@ final class VirtualDisplayController {
 
     func apply(
         _ preset: Preset,
-        force: Bool = false,
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
         dispatchPrecondition(condition: .onQueue(.main))
@@ -223,9 +203,7 @@ final class VirtualDisplayController {
             return
         }
 
-        if !force,
-           activePreset == preset,
-           activeScaleMode == scaleMode,
+        if activePreset == preset,
            let id = displayID,
            display != nil,
            isDisplayOnline(id) {
@@ -233,14 +211,13 @@ final class VirtualDisplayController {
             return
         }
 
-        let mode = scaleMode
         isBusy = true
 
         let oldDisplay = display
         let oldBirth = bornAt
         let created: (display: CGVirtualDisplay, id: CGDirectDisplayID, bornAt: Date)
         do {
-            created = try makeDisplay(preset, mode: mode)
+            created = try makeDisplay(preset)
         } catch {
             provisioningDisplayID = nil
             isBusy = false
@@ -252,7 +229,6 @@ final class VirtualDisplayController {
         settle(
             created.id,
             preset: preset,
-            mode: mode,
             bornAt: created.bornAt,
             deadline: DispatchTime.now() + 12.0
         ) { [weak self] result in
@@ -269,7 +245,6 @@ final class VirtualDisplayController {
                 self.display = created.display
                 self.displayID = created.id
                 self.activePreset = preset
-                self.activeScaleMode = mode
                 self.bornAt = created.bornAt
                 self.isBusy = false
 
@@ -278,53 +253,6 @@ final class VirtualDisplayController {
                 }
                 completion(.success(()))
             }
-        }
-    }
-
-    /// Updates the global scale preference. When `reapplyActiveDisplay` is
-    /// true and a virtual display is active, it is rebuilt at the new scale;
-    /// the custom-resolution dialog passes false because it is about to apply
-    /// a new preset itself and does not want an extra display switch.
-    func setScaleMode(
-        _ mode: ScaleMode,
-        reapplyActiveDisplay: Bool = true,
-        completion: @escaping (Result<Void, Error>) -> Void
-    ) {
-        dispatchPrecondition(condition: .onQueue(.main))
-
-        guard !isTerminating else {
-            completion(.failure(VirtualDisplayError.terminating))
-            return
-        }
-        guard !isBusy else {
-            completion(.failure(VirtualDisplayError.busy))
-            return
-        }
-        guard mode != scaleMode else {
-            completion(.success(()))
-            return
-        }
-
-        // A custom size is 1×-only when it is odd or below the 2× pixel floor
-        // (2048×1440). Refuse the switch instead of showing "2×" in the menu
-        // while the display quietly stays at 1×.
-        if reapplyActiveDisplay,
-           mode == .hiDPI,
-           let preset = activePreset,
-           preset.isCustom,
-           !preset.supportsHiDPI {
-            completion(.failure(VirtualDisplayError.customHiDPIUnsupported))
-            return
-        }
-
-        scaleMode = mode
-        UserDefaults.standard.set(mode.rawValue, forKey: "scaleMode")
-
-        if reapplyActiveDisplay, let preset = activePreset, display != nil {
-            apply(preset, force: true, completion: completion)
-        } else {
-            stateDidChange?()
-            completion(.success(()))
         }
     }
 
@@ -345,7 +273,6 @@ final class VirtualDisplayController {
         guard let oldDisplay = display else {
             provisioningDisplayID = nil
             activePreset = nil
-            activeScaleMode = nil
             displayID = nil
             completion(.success(()))
             return
@@ -369,7 +296,6 @@ final class VirtualDisplayController {
             self.display = nil
             self.displayID = nil
             self.activePreset = nil
-            self.activeScaleMode = nil
             self.bornAt = nil
             self.retire(oldDisplay, bornAt: oldBirth)
             self.isBusy = false
@@ -434,7 +360,6 @@ final class VirtualDisplayController {
         provisioningDisplayID = nil
         displayID = nil
         activePreset = nil
-        activeScaleMode = nil
         bornAt = nil
         pending.removeAll()
         isBusy = false
@@ -448,18 +373,17 @@ final class VirtualDisplayController {
     // MARK: - Creation
 
     private func makeDisplay(
-        _ preset: Preset,
-        mode: ScaleMode
+        _ preset: Preset
     ) throws -> (CGVirtualDisplay, CGDirectDisplayID, Date) {
-        let hiDPI = preset.usesHiDPI(for: mode)
-        let logicalWidth = preset.logicalWidth(for: mode)
-        let logicalHeight = preset.logicalHeight(for: mode)
+        let hiDPI = preset.usesHiDPI
+        let logicalWidth = preset.logicalWidth
+        let logicalHeight = preset.logicalHeight
 
         let descriptor = CGVirtualDisplayDescriptor()
         descriptor.name = preset.displayName
         descriptor.maxPixelsWide = UInt32(preset.width)
         descriptor.maxPixelsHigh = UInt32(preset.height)
-        descriptor.sizeInMillimeters = preset.sizeInMillimeters(for: mode)
+        descriptor.sizeInMillimeters = preset.sizeInMillimeters()
         descriptor.vendorID = 0x5253 // "RS"
         descriptor.productID = 0x0001
         // A random serial avoids a name collision with a previous instance that
@@ -477,7 +401,7 @@ final class VirtualDisplayController {
 
         let settings = CGVirtualDisplaySettings()
         settings.hiDPI = hiDPI
-        settings.modes = preset.modeSizes(for: mode).map {
+        settings.modes = preset.modeSizes.map {
             CGVirtualDisplayMode(
                 width: UInt($0.width),
                 height: UInt($0.height),
@@ -496,7 +420,7 @@ final class VirtualDisplayController {
         NSLog(
             "ResSwitch: created virtual display #\(display.displayID) " +
             "\(preset.pixelLabel) logical=\(logicalWidth)×\(logicalHeight) " +
-            "modes=\(settings.modes.count) hiDPI=\(hiDPI) mode=\(mode.rawValue)"
+            "modes=\(settings.modes.count) hiDPI=\(hiDPI) mode=\(preset.scaleMode.rawValue)"
         )
         return (display, display.displayID, birth)
     }
@@ -516,7 +440,6 @@ final class VirtualDisplayController {
     private func settle(
         _ id: CGDirectDisplayID,
         preset: Preset,
-        mode: ScaleMode,
         bornAt: Date,
         deadline: DispatchTime,
         completion: @escaping (Result<Void, Error>) -> Void
@@ -532,7 +455,7 @@ final class VirtualDisplayController {
 
         func enforceMode() {
             modeAttempts += 1
-            applyModeExternally(id, preset: preset, mode: mode) { applied in
+            applyModeExternally(id, preset: preset) { applied in
                 if applied {
                     completion(.success(()))
                     return
@@ -577,7 +500,6 @@ final class VirtualDisplayController {
     private func applyModeExternally(
         _ id: CGDirectDisplayID,
         preset: Preset,
-        mode: ScaleMode,
         completion: @escaping (Bool) -> Void
     ) {
         guard let executable = Bundle.main.executableURL else {
@@ -590,8 +512,8 @@ final class VirtualDisplayController {
         helper.arguments = [
             "--set-mode",
             "\(id)",
-            "\(preset.logicalWidth(for: mode))",
-            "\(preset.logicalHeight(for: mode))",
+            "\(preset.logicalWidth)",
+            "\(preset.logicalHeight)",
             "\(preset.width)",
             "\(preset.height)"
         ]

@@ -4,7 +4,7 @@ import Foundation
 private let arguments = CommandLine.arguments
 
 if arguments.contains("--version") {
-    print("ResSwitch 1.0.12")
+    print("ResSwitch 1.0.13")
     exit(0)
 }
 
@@ -19,7 +19,7 @@ if arguments.contains("--help") || arguments.contains("-h") {
           ResSwitch --selftest [id]    Create a test display, then release it
           ResSwitch --selftest [id] --hold <seconds>
                                        Keep the test display for a while
-          ResSwitch --selftest-custom <width> <height> [--hold <seconds>]
+          ResSwitch --selftest-custom <width> <height> [--1x] [--hold <seconds>]
                                        Create a custom-size test display
           ResSwitch --selftest-switch  Switch iPad → 4K, then release
           ResSwitch --version          Print version
@@ -89,20 +89,21 @@ private func runSelfTest(presetID: String, hold: TimeInterval) -> Never {
     runSelfTest(preset: preset, hold: hold)
 }
 
-/// `--selftest-custom <width> <height> [--hold <seconds>]`
+/// `--selftest-custom <width> <height> [--1x] [--hold <seconds>]`
 ///
-/// Exercises the same custom-preset path as the Custom Resolution dialog,
-/// using the current saved Scale preference (1× or 2×).
+/// Exercises the same custom-preset path as the Custom Resolution dialog.
+/// 2× is the default when the size supports it; pass `--1x` to test the
+/// point-perfect variant.
 private func runCustomSelfTest(_ arguments: [String], at index: Int) -> Never {
     guard arguments.count > index + 2,
           let width = Int(arguments[index + 1]),
           let height = Int(arguments[index + 2]) else {
-        print("❌ Usage: ResSwitch --selftest-custom <width> <height> [--hold <seconds>]")
+        print("❌ Usage: ResSwitch --selftest-custom <width> <height> [--1x] [--hold <seconds>]")
         exit(2)
     }
 
-    let controller = VirtualDisplayController.shared
-    let hiDPI = controller.scaleMode == .hiDPI
+    let hiDPI = !arguments.contains("--1x") &&
+        CustomResolution.isValid(width: width, height: height, hiDPI: true)
     guard let preset = Preset.custom(width: width, height: height, hiDPI: hiDPI) else {
         print("❌ Invalid custom size \(width)×\(height)")
         if case .failure(let error) = CustomResolution.validate(
@@ -119,7 +120,7 @@ private func runCustomSelfTest(_ arguments: [String], at index: Int) -> Never {
 
 private func runSelfTest(preset: Preset, hold: TimeInterval) -> Never {
     let controller = VirtualDisplayController.shared
-    let scale = preset.usesHiDPI(for: controller.scaleMode) ? "2×" : "1×"
+    let scale = preset.usesHiDPI ? "2×" : "1×"
 
     print("ResSwitch self-test")
     print("macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
