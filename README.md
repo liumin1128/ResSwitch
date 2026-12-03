@@ -3,7 +3,7 @@
 <p align="center">
   <strong>macOS 菜单栏里的虚拟显示器分辨率切换工具</strong><br>
   一键创建 1080p / 2K / 4K / 5K / 带鱼屏虚拟屏，<br>
-  或保存任意命名自定义分辨率。不接管物理显示器，不改系统设置，不联网。
+  或保存任意命名自定义分辨率（含 2× HiDPI）。不接管物理显示器，不改系统设置，不联网。
 </p>
 
 <p align="center">
@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-success" alt="Apple Silicon">
 </p>
 
-> A tiny macOS menu bar utility for switching virtual display resolutions — from 1080p to 5K, plus named custom sizes.
+> A tiny macOS menu bar utility for switching virtual display resolutions — 1080p to 5K, named custom sizes, HiDPI.
 >
 > **最新版本 1.0.14**：一级菜单精简为 1080p / 2K / 4K / 5K / Ultrawide；720p、iPad Pro、MacBook Pro 预设移除，需要时用自定义分辨率添加。详见 [CHANGELOG](CHANGELOG.md)。
 
