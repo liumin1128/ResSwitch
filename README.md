@@ -4,7 +4,7 @@
   <img src="Resources/AppIcon-1024.png" width="112" alt="ResSwitch 图标">
 </p>
 
-常驻 macOS 菜单栏的**虚拟显示器分辨率切换工具**。默认 1920×1080，也可以一键切到 2K、4K、5K、iPad Pro 2018、MacBook Pro 16″ 或 3440×1440。
+常驻 macOS 菜单栏的**虚拟显示器分辨率切换工具**。默认 1920×1080，也可以一键切到 720p、2K、4K、5K、iPad Pro 2018、MacBook Pro 16″ 或 3440×1440。
 
 定位很简单：不接管物理显示器、不改系统设置、不联网；只在需要时创建一块虚拟屏，切换分辨率，然后随时关闭。
 
@@ -17,6 +17,14 @@
 
 - [GitHub Releases](https://github.com/liumin1128/ResSwitch/releases/latest)（推荐，下载最新 `ResSwitch-x.y.z.zip`）
 - 或直接运行 `scripts/build-app.sh` 从源码构建
+
+## 1.0.8 更新：新增 720p 预设
+
+- 新增 **720p（1280×720）** 预设，作为分辨率最低的选项，菜单里排在最上面。
+- 720p 和 1080p / 2K / Ultrawide 一样只提供点对点 1×；即使 `Scale › 2×` 处于选中状态，它也按 1280×720 逻辑 / 1280×720 像素运行。
+- 默认预设仍是 1080p，启动行为不变。
+- `--selftest 720p` 可单独验证这块 720p 虚拟屏。
+- 版本号升至 1.0.8。
 
 ## 1.0.7 更新：英文界面，菜单精简
 
@@ -76,7 +84,7 @@
 ## 功能
 
 - 菜单栏常驻，无 Dock 图标
-- 七个内置预设，点击即切换
+- 八个内置预设，点击即切换
 - 默认 `Scale › 2×`（原生 2×）：4K 帧缓冲 3840×2160、桌面 looks like 1920×1080，UI 大小和原生 4K 一致；也保留点对点 1×
 - 4K 可以在系统显示器设置里调整观感大小（多档 2×），像原生 4K 屏
 - 远程客户端拿到多少像素，虚拟屏帧缓冲就是多少像素（2× 时逻辑尺寸减半，像素仍 1:1）
@@ -88,7 +96,7 @@
 
 ## 预设
 
-默认 `Scale › 2×`（4K / 5K / iPad / MacBook Pro 16″）：
+默认 `Scale › 2×`（2× 仅作用于 4K / 5K / iPad / MacBook Pro 16″；其余预设仍为 1×）：
 
 | 菜单项 | 物理像素 | 逻辑尺寸 | 缩放 |
 | --- | ---: | ---: | --- |
@@ -96,6 +104,7 @@
 | 5K | 5120×2880 | 2560×1440 | 2× HiDPI |
 | iPad Pro 2018 | 2732×2048 | 1366×1024 | 2× HiDPI |
 | MacBook Pro 16″ | 3456×2234 | 1728×1117 | 2× HiDPI |
+| 720p | 1280×720 | 1280×720 | 1× |
 | 1080p | 1920×1080 | 1920×1080 | 1× |
 | 2K | 2560×1440 | 2560×1440 | 1× |
 | Ultrawide | 3440×1440 | 3440×1440 | 1× |
@@ -108,6 +117,7 @@
 
 | 菜单项 | 物理像素 | 逻辑尺寸 | 缩放 |
 | --- | ---: | ---: | --- |
+| 720p | 1280×720 | 1280×720 | 1× |
 | 1080p | 1920×1080 | 1920×1080 | 1× |
 | 2K | 2560×1440 | 2560×1440 | 1× |
 | 4K | 3840×2160 | 3840×2160 | 1× |
@@ -122,7 +132,7 @@
 
 ## 安装
 
-1. 解压 `ResSwitch-1.0.7.zip`
+1. 解压 `ResSwitch-1.0.8.zip`
 2. 把 `ResSwitch.app` 拖进「应用程序」文件夹
 3. 双击打开
 
@@ -156,6 +166,7 @@ xattr -dr com.apple.quarantine "/Applications/ResSwitch.app"
 ```text
 On · 3840×2160
 ────────────────────────
+    720p · 1280×720
     1080p · 1920×1080
     2K · 2560×1440
   ✓ 4K · 3840×2160
@@ -181,6 +192,7 @@ Quit ResSwitch
 
 ResSwitch 创建的是标准的 macOS 虚拟显示器，远程工具（如 UU 远程、Sunshine、Moonlight 等）只要支持多显示器，就能在它的显示器列表里看到：
 
+- `ResSwitch · 720p`
 - `ResSwitch · 1080p`
 - `ResSwitch · 2K`
 - `ResSwitch · 4K`
@@ -276,7 +288,7 @@ cd ResSwitch
 
 ```text
 dist/ResSwitch.app
-dist/ResSwitch-1.0.7.zip
+dist/ResSwitch-1.0.8.zip
 ```
 
 手动构建：
@@ -294,9 +306,10 @@ swift build -c release --product ResSwitch
 ./dist/ResSwitch.app/Contents/MacOS/ResSwitch --list
 ```
 
-创建一块默认 1080p 虚拟屏，等待稳定后自动释放：
+创建一块指定预设的虚拟屏，等待稳定后自动释放（不带 id 时使用默认的 1080p）：
 
 ```bash
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest 720p
 ./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest 1080p
 ./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest ipad
 ./dist/ResSwitch.app/Contents/MacOS/ResSwitch --selftest mbp16
@@ -333,7 +346,7 @@ ResSwitch/
 │   └── make-icon.swift
 ├── dist/
 │   ├── ResSwitch.app
-│   └── ResSwitch-1.0.7.zip
+│   └── ResSwitch-1.0.8.zip
 └── README.md
 ```
 

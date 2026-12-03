@@ -106,6 +106,8 @@ struct Preset: Identifiable, Hashable {
     }
 
     static let all: [Preset] = [
+        // 1280×720, 1x — lowest resolution option
+        Preset(id: "720p", name: "720p", width: 1280, height: 720, supportsHiDPI: false, hiDPIPixelsPerInch: 110),
         // 1920×1080, 1x — default
         Preset(id: "1080p", name: "1080p", width: 1920, height: 1080, supportsHiDPI: false, hiDPIPixelsPerInch: 110),
         // 27" 2560×1440, 1x
@@ -135,7 +137,9 @@ struct Preset: Identifiable, Hashable {
         Preset(id: "3440", name: "Ultrawide", width: 3440, height: 1440, supportsHiDPI: false, hiDPIPixelsPerInch: 110)
     ]
 
-    static let `default` = all[0]
+    /// The default preset is 1080p even though 720p is listed first as the
+    /// lowest-resolution option.
+    static let `default` = preset(id: "1080p")!
 
     static func preset(id: String) -> Preset? {
         all.first { $0.id == id }
