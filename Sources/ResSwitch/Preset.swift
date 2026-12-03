@@ -34,8 +34,12 @@ struct Preset: Identifiable, Hashable {
     /// Whether this preset uses 2x when the user selects "2×".
     let supportsHiDPI: Bool
     /// Real-world density for the HiDPI mode, used so macOS picks the intended
-    /// default mode. Point-perfect mode always declares a large 1x panel.
+    /// default mode. Point-perfect mode uses `pointPerfectPixelsPerInch` below.
     let hiDPIPixelsPerInch: Double
+    /// Panel density used when this preset runs point-perfect (1×). Built-in
+    /// presets use a large 110 PPI panel; custom sizes use a higher density so
+    /// a possible half-size default mode still clears macOS's activation floor.
+    var pointPerfectPixelsPerInch: Double = 110
     /// Additional "looks like" sizes offered by the HiDPI virtual display, so
     /// the user can adjust the UI scale from System Settings like on a native
     /// panel. Each size is a logical point size backed at 2x; all of them must
@@ -67,16 +71,27 @@ struct Preset: Identifiable, Hashable {
 
     var menuTitle: String { "\(name) · \(pixelLabel)" }
 
-    var displayName: String { "ResSwitch · \(name)" }
+    var isCustom: Bool { id == Self.customID }
+
+    var displayName: String {
+        if isCustom {
+            return "ResSwitch · Custom \(pixelLabel)"
+        }
+        return "ResSwitch · \(name)"
+    }
 
     /// A virtual display must not be reported as a comically small monitor.
-    /// Point-perfect mode declares a large panel (110 PPI) so macOS does not
-    /// mistake a high-resolution mode for a Retina display and silently pick
-    /// a half-sized "looks like" mode. HiDPI mode declares the preset's real
-    /// density (27" 4K/5K, 12.9" iPad) so macOS picks the intended 2x mode.
-    /// A minimum area of 200 cm² avoids a macOS 26 online-detection quirk.
+    /// Point-perfect mode normally declares a large panel (110 PPI) so macOS
+    /// does not mistake a high-resolution mode for a Retina display and
+    /// silently pick a half-sized "looks like" mode. Custom sizes use a
+    /// 163 PPI panel instead: if macOS does bring them up at half size first,
+    /// that mode is still ~81 DPI, above the ~72 DPI activation floor, and the
+    /// requested 1× mode is applied explicitly afterwards. HiDPI mode declares
+    /// the preset's real density (27" 4K/5K, 12.9" iPad) so macOS picks the
+    /// intended 2x mode. A minimum area of 200 cm² avoids a macOS 26
+    /// online-detection quirk.
     func sizeInMillimeters(for mode: ScaleMode) -> CGSize {
-        let ppi = usesHiDPI(for: mode) ? hiDPIPixelsPerInch : 110.0
+        let ppi = usesHiDPI(for: mode) ? hiDPIPixelsPerInch : pointPerfectPixelsPerInch
         var w = Double(width) / ppi * 25.4
         var h = Double(height) / ppi * 25.4
 
@@ -140,6 +155,25 @@ struct Preset: Identifiable, Hashable {
     /// The default preset is 1080p even though 720p is listed first as the
     /// lowest-resolution option.
     static let `default` = preset(id: "1080p")!
+
+    static let customID = "custom"
+
+    /// Creates a custom 1× preset. Returns nil when the requested size is
+    /// outside the safe range enforced by `CustomResolution`.
+    static func custom(width: Int, height: Int) -> Preset? {
+        guard CustomResolution.isValid(width: width, height: height) else {
+            return nil
+        }
+        return Preset(
+            id: customID,
+            name: "Custom",
+            width: width,
+            height: height,
+            supportsHiDPI: false,
+            hiDPIPixelsPerInch: 110,
+            pointPerfectPixelsPerInch: CustomResolution.panelPixelsPerInch
+        )
+    }
 
     static func preset(id: String) -> Preset? {
         all.first { $0.id == id }

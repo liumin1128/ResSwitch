@@ -4,7 +4,7 @@
   <img src="Resources/AppIcon-1024.png" width="112" alt="ResSwitch 图标">
 </p>
 
-常驻 macOS 菜单栏的**虚拟显示器分辨率切换工具**。默认 1920×1080，也可以一键切到 720p、2K、4K、5K、iPad Pro 2018、MacBook Pro 16″ 或 3440×1440。
+常驻 macOS 菜单栏的**虚拟显示器分辨率切换工具**。默认 1920×1080，也可以一键切到 720p、2K、4K、5K、iPad Pro 2018、MacBook Pro 16″ 或 3440×1440，或输入任意自定义分辨率。
 
 定位很简单：不接管物理显示器、不改系统设置、不联网；只在需要时创建一块虚拟屏，切换分辨率，然后随时关闭。
 
@@ -17,6 +17,14 @@
 
 - [GitHub Releases](https://github.com/liumin1128/ResSwitch/releases/latest)（推荐，下载最新 `ResSwitch-x.y.z.zip`）
 - 或直接运行 `scripts/build-app.sh` 从源码构建
+
+## 1.0.9 更新：自定义分辨率
+
+- 菜单新增 **`Custom Resolution…`**：输入宽 × 高，即可创建任意尺寸的 1× 虚拟屏，适合带鱼屏、竖屏或远程端特殊分辨率。
+- 允许范围：宽 **1024–7680**、高 **720–4320**。高度与内置最低预设 720p 对齐，宽度保留 macOS 桌面的 1024 最小宽度，因此 720p（1280×720）和经典 1024×768 都能用；比 1024×720 更窄或更矮的尺寸会被拒绝，避免桌面 UI 和菜单栏放不下。
+- 自定义屏固定为点对点 1×；创建后状态行显示实际像素，`Custom Resolution…` 菜单项打勾，远程工具里显示为 `ResSwitch · Custom 2560×1440`。
+- 会记住上一次输入的自定义尺寸，下次打开对话框时自动填入。
+- 版本号升至 1.0.9。
 
 ## 1.0.8 更新：新增 720p 预设
 
@@ -84,7 +92,7 @@
 ## 功能
 
 - 菜单栏常驻，无 Dock 图标
-- 八个内置预设，点击即切换
+- 八个内置预设，点击即切换；也可用 `Custom Resolution…` 输入宽 1024–7680、高 720–4320 的任意 1× 尺寸
 - 默认 `Scale › 2×`（原生 2×）：4K 帧缓冲 3840×2160、桌面 looks like 1920×1080，UI 大小和原生 4K 一致；也保留点对点 1×
 - 4K 可以在系统显示器设置里调整观感大小（多档 2×），像原生 4K 屏
 - 远程客户端拿到多少像素，虚拟屏帧缓冲就是多少像素（2× 时逻辑尺寸减半，像素仍 1:1）
@@ -130,9 +138,11 @@
 >
 > 2K 这里指 QHD 2560×1440；严格意义上的 DCI 2K 是 2048×1080，但日常语境通常指前者。
 
+> `Custom Resolution…` 接受宽 1024–7680、高 720–4320 的任意 1× 尺寸；低于这个范围会被拒绝，避免桌面 UI 或菜单栏放不下。自定义尺寸在远程工具里显示为 `ResSwitch · Custom <宽>×<高>`。
+
 ## 安装
 
-1. 解压 `ResSwitch-1.0.8.zip`
+1. 解压 `ResSwitch-1.0.9.zip`
 2. 把 `ResSwitch.app` 拖进「应用程序」文件夹
 3. 双击打开
 
@@ -153,7 +163,7 @@ xattr -dr com.apple.quarantine "/Applications/ResSwitch.app"
 ## 使用
 
 1. 打开 ResSwitch，菜单栏会出现一个显示器图标
-2. 点图标，选择任意预设
+2. 点图标，选择任意预设，或点 `Custom Resolution…` 输入宽高
 3. 等待 2–4 秒，虚拟屏创建完成，菜单里会出现勾选
 4. 再点其他预设即可切换分辨率
 5. 点 `Close Virtual Display` 可释放虚拟屏；退出 App 也会自动释放
@@ -174,6 +184,7 @@ On · 3840×2160
     iPad Pro 2018 · 2732×2048
     MacBook Pro 16″ · 3456×2234
     Ultrawide · 3440×1440
+    Custom Resolution…
 ────────────────────────
 Scale
     1×
@@ -200,6 +211,7 @@ ResSwitch 创建的是标准的 macOS 虚拟显示器，远程工具（如 UU �
 - `ResSwitch · iPad Pro 2018`
 - `ResSwitch · MacBook Pro 16″`
 - `ResSwitch · Ultrawide`
+- `ResSwitch · Custom 2560×1440`（示例，随输入变化）
 
 在远程端选择对应的虚拟屏即可。
 
@@ -243,6 +255,10 @@ ResSwitch 不会主动修改主屏，避免影响你本地的窗口布局。如�
 
 macOS 在睡眠/唤醒时可能重建显示拓扑。唤醒后打开菜单，如果状态显示“未启用”，重新点一次预设即可。当前版本不会在唤醒后自动重建。
 
+### 自定义分辨率为什么不能低于 1024×720？
+
+macOS 本身能驱动更小的兼容模式（例如 1024×576、800×600、640×480），但菜单栏和大多数窗口至少需要 1024 宽、720 高。比 1024×720 更窄或更矮时，System Settings、确认框和菜单栏可能放不下，远程端会很难恢复，所以 ResSwitch 把自定义下限设为 1024×720：720p（1280×720）和经典 1024×768 都能用，再小就拒绝。
+
 ### 支持 Intel Mac 吗？
 
 代码使用公开的 AppKit/CoreGraphics 接口和 macOS 私有 `CGVirtualDisplay` 类，理论上 Intel 也可用，但只在 Apple Silicon + macOS 27.2.1 上实测。构建产物是 arm64。
@@ -256,6 +272,7 @@ macOS 在睡眠/唤醒时可能重建显示拓扑。唤醒后打开菜单，如�
 - 使用私有 `CGVirtualDisplay` 系列类创建虚拟显示器，和 BetterDisplay、DeskPad、SideScreen、FluffyDisplay 使用的是同一套接口
 - `hiDPI=true` 时：`maxPixels = 客户端像素`，mode 设为 `客户端像素 / 2`
 - `hiDPI=false` 时：mode 等于客户端像素
+- 自定义尺寸固定 1×；面板按 163 PPI 声明，若 macOS 先以半尺寸模式上线，仍在 72 DPI 激活下限之上，随后再由 `--set-mode` 应用目标模式
 - 每次切换先创建新虚拟屏，等待上线并稳定至少 2.5 秒，再显式应用目标模式并回读确认，最后释放旧虚拟屏
 - 4K 点对点上线后，会用短生命周期子进程（`--set-mode`）应用 3840×2160 模式；这是为了绕开 macOS 26/27 “主进程读不到自己新建虚拟屏模式列表”的限制
 - 释放过早可能让 WindowServer 的显示配置卡死，所以代码里做了最小存活时间保护
@@ -288,7 +305,7 @@ cd ResSwitch
 
 ```text
 dist/ResSwitch.app
-dist/ResSwitch-1.0.8.zip
+dist/ResSwitch-1.0.9.zip
 ```
 
 手动构建：
@@ -336,6 +353,8 @@ ResSwitch/
 │       ├── AppDelegate.swift        # 菜单栏菜单与交互
 │       ├── VirtualDisplayController.swift
 │       ├── Preset.swift
+│       ├── CustomResolution.swift
+│       ├── CustomResolutionWindowController.swift
 │       └── DisplayInfo.swift
 ├── Resources/
 │   ├── Info.plist
@@ -346,7 +365,7 @@ ResSwitch/
 │   └── make-icon.swift
 ├── dist/
 │   ├── ResSwitch.app
-│   └── ResSwitch-1.0.8.zip
+│   └── ResSwitch-1.0.9.zip
 └── README.md
 ```
 

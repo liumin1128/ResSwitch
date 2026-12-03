@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hiDPIItem: NSMenuItem!
     private var closeMenuItem: NSMenuItem!
     private var quitItem: NSMenuItem!
+    private var customItem: NSMenuItem!
+    private var isShowingCustomResolution = false
 
     private enum TerminationPhase {
         case idle
@@ -120,6 +122,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             presetItems[preset.id] = item
         }
 
+        customItem = NSMenuItem(
+            title: "Custom Resolution…",
+            action: #selector(showCustomResolution),
+            keyEquivalent: ""
+        )
+        customItem.target = self
+        customItem.toolTip = "Enter any size from 1024×720 to 7680×4320 (1×)"
+        menu.addItem(customItem)
+
         menu.addItem(.separator())
 
         let scaleMenuItem = NSMenuItem(title: "Scale", action: nil, keyEquivalent: "")
@@ -177,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshMenu() {
-        guard statusItem != nil, quitItem != nil else { return }
+        guard statusItem != nil, quitItem != nil, customItem != nil else { return }
 
         let locked = controller.isBusy || controller.isTerminating
         setInfo(
@@ -192,6 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.state = (controller.activePreset?.id == preset.id) ? .on : .off
             item.isEnabled = !locked
         }
+
+        customItem.state = (controller.activePreset?.isCustom == true) ? .on : .off
+        customItem.isEnabled = !locked
 
         pointPerfectItem.state = (controller.scaleMode == .pointPerfect) ? .on : .off
         hiDPIItem.state = (controller.scaleMode == .hiDPI) ? .on : .off
@@ -250,6 +264,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.present(error: error)
             }
         }
+    }
+
+    // MARK: - Custom resolution
+
+    @objc private func showCustomResolution() {
+        guard !isShowingCustomResolution,
+              !controller.isBusy,
+              !controller.isTerminating else {
+            return
+        }
+
+        isShowingCustomResolution = true
+        defer { isShowingCustomResolution = false }
+
+        let initial = initialCustomSize()
+        let dialog = CustomResolutionWindowController(
+            initialWidth: initial.width,
+            initialHeight: initial.height
+        )
+        guard let size = dialog.run() else { return }
+
+        UserDefaults.standard.set(size.width, forKey: "customWidth")
+        UserDefaults.standard.set(size.height, forKey: "customHeight")
+
+        guard let preset = Preset.custom(width: size.width, height: size.height) else {
+            NSLog("ResSwitch: refusing invalid custom resolution \(size.width)×\(size.height)")
+            return
+        }
+
+        controller.apply(preset) { [weak self] result in
+            if case .failure(let error) = result {
+                self?.present(error: error)
+            }
+        }
+    }
+
+    /// Last accepted custom size, or the active preset's pixel size when no
+    /// custom size has been entered yet.
+    private func initialCustomSize() -> (width: Int, height: Int) {
+        let defaults = UserDefaults.standard
+        if let width = defaults.object(forKey: "customWidth") as? Int,
+           let height = defaults.object(forKey: "customHeight") as? Int,
+           CustomResolution.isValid(width: width, height: height) {
+            return (width, height)
+        }
+        if let active = controller.activePreset {
+            return (active.width, active.height)
+        }
+        return (2560, 1440)
     }
 
     @objc private func closeVirtualDisplay() {
