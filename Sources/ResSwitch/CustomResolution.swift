@@ -63,13 +63,13 @@ enum CustomResolution {
                 return "Enter width and height as whole numbers."
             case .widthTooSmall(let hiDPI):
                 if hiDPI {
-                    return "2× width must be at least \(CustomResolution.hiDPIMinimumWidth) px " +
+                    return "HiDPI width must be at least \(CustomResolution.hiDPIMinimumWidth) px " +
                         "(\(CustomResolution.minimumWidth) pt)."
                 }
                 return "Width must be at least \(CustomResolution.minimumWidth) px."
             case .heightTooSmall(let hiDPI):
                 if hiDPI {
-                    return "2× height must be at least \(CustomResolution.hiDPIMinimumHeight) px " +
+                    return "HiDPI height must be at least \(CustomResolution.hiDPIMinimumHeight) px " +
                         "(\(CustomResolution.minimumHeight) pt)."
                 }
                 return "Height must be at least \(CustomResolution.minimumHeight) px (720p)."
@@ -78,7 +78,7 @@ enum CustomResolution {
             case .heightTooLarge:
                 return "Height must be at most \(CustomResolution.maximumHeight) px."
             case .hiDPIRequiresEvenSize:
-                return "2× needs an even width and height (for example 2880×1800)."
+                return "HiDPI needs an even width and height (for example 2880×1800)."
             }
         }
     }

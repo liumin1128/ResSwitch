@@ -4,7 +4,7 @@ import Foundation
 private let arguments = CommandLine.arguments
 
 if arguments.contains("--version") {
-    print("ResSwitch 1.0.15")
+    print("ResSwitch 1.0.16")
     exit(0)
 }
 
@@ -120,7 +120,7 @@ private func runCustomSelfTest(_ arguments: [String], at index: Int) -> Never {
 
 private func runSelfTest(preset: Preset, hold: TimeInterval) -> Never {
     let controller = VirtualDisplayController.shared
-    let scale = preset.usesHiDPI ? "2×" : "1×"
+    let scale = preset.usesHiDPI ? "HiDPI" : "1×"
 
     print("ResSwitch self-test")
     print("macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")

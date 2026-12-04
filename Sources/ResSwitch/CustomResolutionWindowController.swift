@@ -158,7 +158,7 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
         let hint = NSTextField(
             wrappingLabelWithString:
                 "Name labels this resolution. Width/height are client pixels;\n" +
-                "2× keeps those pixels and renders a half-sized desktop."
+                "HiDPI keeps those pixels and renders a half-sized desktop."
         )
         hint.frame = NSRect(x: 20, y: 126, width: 340, height: 30)
         hint.font = .systemFont(ofSize: 11)
@@ -317,7 +317,7 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
             case .widthTooSmall, .heightTooSmall:
                 if hiDPI {
                     previewLabel.stringValue =
-                        "2× needs at least " +
+                        "HiDPI needs at least " +
                         "\(CustomResolution.hiDPIMinimumWidth)×\(CustomResolution.hiDPIMinimumHeight) px"
                 } else {
                     previewLabel.stringValue =
@@ -325,7 +325,7 @@ final class CustomResolutionWindowController: NSObject, NSWindowDelegate, NSText
                         "\(CustomResolution.minimumWidth)×\(CustomResolution.minimumHeight) px"
                 }
             case .hiDPIRequiresEvenSize:
-                previewLabel.stringValue = "2× needs an even width and height"
+                previewLabel.stringValue = "HiDPI needs an even width and height"
             case .widthTooLarge, .heightTooLarge:
                 previewLabel.stringValue =
                     "Maximum is " +

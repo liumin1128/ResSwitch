@@ -100,7 +100,7 @@ final class VirtualDisplayController {
         if isTerminating { return "Quitting…" }
         if isBusy { return "Switching…" }
         if let preset = activePreset {
-            let scale = preset.usesHiDPI ? " · 2×" : ""
+            let scale = preset.usesHiDPI ? " · HiDPI" : ""
             if preset.isCustom {
                 return "On · \(preset.name) · \(preset.pixelLabel)\(scale)"
             }

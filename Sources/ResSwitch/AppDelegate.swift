@@ -119,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = preset.id
             if preset.usesHiDPI {
                 item.toolTip =
-                    "2× HiDPI: looks like \(preset.logicalWidth)×\(preset.logicalHeight), " +
+                    "HiDPI: looks like \(preset.logicalWidth)×\(preset.logicalHeight), " +
                     "\(preset.pixelLabel) framebuffer"
             } else {
                 item.toolTip = "1× point-perfect: \(preset.pixelLabel)"
