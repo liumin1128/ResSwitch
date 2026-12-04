@@ -14,7 +14,7 @@
 
 > A tiny macOS menu bar utility for switching virtual display resolutions — 1080p to 5K, named custom sizes, HiDPI.
 >
-> **最新版本 1.0.14**：一级菜单精简为 1080p / 2K / 4K / 5K / Ultrawide；720p、iPad Pro、MacBook Pro 预设移除，需要时用自定义分辨率添加。详见 [CHANGELOG](CHANGELOG.md)。
+> **最新版本 1.0.15**：4K / 5K 固定 2× HiDPI，菜单和状态行现在会明确标出 `· 2×`；一级菜单为 1080p / 2K / 4K / 5K / Ultrawide，其余尺寸可用命名自定义分辨率保存。详见 [CHANGELOG](CHANGELOG.md)。
 
 ## 为什么用它
 
@@ -32,7 +32,7 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 
 - **5 个内置预设 + 命名自定义分辨率**：1080p、2K、4K、5K、Ultrawide；其余尺寸用自定义分辨率保存。
 - **自定义分辨率菜单**：`Custom Resolutions` 二级菜单保存名称、客户端像素和 HiDPI；点击即应用，支持编辑和删除。
-- **固定推荐缩放 + 自定义 HiDPI**：4K / 5K 默认 2×，1080p / 2K / Ultrawide 为 1×；自定义项单独选择 HiDPI。
+- **固定推荐缩放 + 自定义 HiDPI**：4K / 5K 固定 2×（菜单和状态行显示 `· 2×`），1080p / 2K / Ultrawide 为 1×；自定义项单独选择 HiDPI。
 - **菜单栏常驻**：无 Dock 图标；点击预设即可创建或切换。
 - **安全释放**：退出 App 自动释放；虚拟屏是唯一在线屏时，关闭/退出前会二次确认。
 - **只读诊断**：`--list` 查看当前显示器和模式；`--selftest` / `--selftest-custom` 创建测试屏并自动释放。
@@ -41,8 +41,10 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 ## 界面
 
 <p align="center">
-  <img src="docs/images/custom-resolution.png" width="540" alt="自定义分辨率对话框">
+  <img src="docs/images/menu.png" width="320" alt="菜单里的 4K / 5K 2× HiDPI 标记">
 </p>
+
+菜单里 4K / 5K 会显示 `· 2×`；`Custom Resolutions` 二级菜单用于保存自定义分辨率。
 
 ## 预设
 
@@ -61,11 +63,13 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 
 4K / 5K 的 1× 变体也可以保存为自定义分辨率（例如 `4K 1× · 3840×2160 · 不勾 HiDPI`）。4K 2× 还可以在「系统设置 › 显示器」里调整为 1680×945、1600×900、1440×810、1280×720 等 2× 观感尺寸。
 
+> 切换后前 2–3 秒，虚拟屏可能先以 1× 上线（菜单显示 `Switching…`）；等 `--set-mode` 应用完成，菜单会勾选并显示 `· 2×`，系统设置里的「Looks like」也会变成 1920×1080（4K）或 2560×1440（5K）。
+
 > ResSwitch 匹配的是“客户端像素”：远程端按表中的像素推流时，画面刚好铺满。
 
 ## 安装
 
-1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.14.zip`
+1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.15.zip`
 2. 解压，把 `ResSwitch.app` 拖进「应用程序」
 3. 双击打开
 
@@ -95,12 +99,12 @@ App 使用 ad-hoc 签名，没有经过 Apple 公证。首次打开若提示“�
 <summary>菜单结构</summary>
 
 ```text
-On · 15-inch MacBook Pro · 2880×1800
+On · 15-inch MacBook Pro · 2880×1800 · 2×
 ────────────────────────
     1080p · 1920×1080
     2K · 2560×1440
-    4K · 3840×2160
-    5K · 5120×2880
+    4K · 3840×2160 · 2×
+    5K · 5120×2880 · 2×
     Ultrawide · 3440×1440
 Custom Resolutions  ▸
   ✓ 15-inch MacBook Pro · 2880×1800 · HiDPI
@@ -117,6 +121,10 @@ Quit ResSwitch
 </details>
 
 ## 自定义分辨率
+
+<p align="center">
+  <img src="docs/images/custom-resolution.png" width="500" alt="新建自定义分辨率对话框">
+</p>
 
 `Custom Resolutions` 二级菜单保存用户命名的客户端分辨率。菜单里点击一项会直接应用；`New Custom Resolution…` 新建，`Edit Custom Resolution` 修改，`Remove Custom Resolution` 删除。
 
@@ -174,7 +182,7 @@ ResSwitch · 15-inch MacBook Pro
 
 ```text
 dist/ResSwitch.app
-dist/ResSwitch-1.0.14.zip
+dist/ResSwitch-1.0.15.zip
 ```
 
 ## 已知限制

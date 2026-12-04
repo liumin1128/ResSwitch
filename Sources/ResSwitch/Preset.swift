@@ -71,7 +71,11 @@ struct Preset: Identifiable, Hashable {
 
     var pixelLabel: String { "\(width)×\(height)" }
 
-    var menuTitle: String { "\(name) · \(pixelLabel)" }
+    /// Appends the fixed scale to menu titles that use 2× so the menu makes
+    /// the HiDPI mode visible; 1× presets keep the shorter title.
+    var menuTitle: String {
+        usesHiDPI ? "\(name) · \(pixelLabel) · 2×" : "\(name) · \(pixelLabel)"
+    }
 
     var isCustom: Bool { customKey != nil || id == Self.customID }
 

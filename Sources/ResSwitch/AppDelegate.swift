@@ -117,6 +117,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             item.target = self
             item.representedObject = preset.id
+            if preset.usesHiDPI {
+                item.toolTip =
+                    "2× HiDPI: looks like \(preset.logicalWidth)×\(preset.logicalHeight), " +
+                    "\(preset.pixelLabel) framebuffer"
+            } else {
+                item.toolTip = "1× point-perfect: \(preset.pixelLabel)"
+            }
             menu.addItem(item)
             presetItems[preset.id] = item
         }

@@ -4,7 +4,7 @@ import Foundation
 private let arguments = CommandLine.arguments
 
 if arguments.contains("--version") {
-    print("ResSwitch 1.0.14")
+    print("ResSwitch 1.0.15")
     exit(0)
 }
 
