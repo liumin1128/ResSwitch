@@ -379,24 +379,42 @@ final class VirtualDisplayController {
         let hiDPI = preset.usesHiDPI
         let logicalWidth = preset.logicalWidth
         let logicalHeight = preset.logicalHeight
-
-        let descriptor = CGVirtualDisplayDescriptor()
-        descriptor.name = preset.displayName
-        descriptor.maxPixelsWide = UInt32(preset.width)
-        descriptor.maxPixelsHigh = UInt32(preset.height)
-        descriptor.sizeInMillimeters = preset.sizeInMillimeters()
-        descriptor.vendorID = 0x5253 // "RS"
-        descriptor.productID = 0x0001
-        // A random serial avoids a name collision with a previous instance that
-        // has not been torn down yet (initWithDescriptor: can return nil then).
-        descriptor.serialNum = UInt32.random(in: 1...0xFFFF_FFFE)
-        descriptor.whitePoint = CGPoint(x: 0.3125, y: 0.3291)
-        descriptor.redPrimary = CGPoint(x: 0.6797, y: 0.3203)
-        descriptor.greenPrimary = CGPoint(x: 0.2559, y: 0.6983)
-        descriptor.bluePrimary = CGPoint(x: 0.1494, y: 0.0557)
-
         let birth = Date()
-        guard let display = CGVirtualDisplay(descriptor: descriptor) else {
+
+        // Use a deterministic identity so macOS keeps reusing the same
+        // ColorSync profile file for this preset instead of writing a new
+        // `ResSwitch · ….icc` on every switch. A duplicate identity is rejected
+        // while the previous instance is still registered, so fall through to
+        // the next slot only in that (short, in-session) window.
+        var madeDisplay: CGVirtualDisplay?
+        var serialUsed: UInt32?
+        for serial in DisplayIdentity.serials(for: preset) {
+            let descriptor = CGVirtualDisplayDescriptor()
+            descriptor.name = preset.displayName
+            descriptor.maxPixelsWide = UInt32(preset.width)
+            descriptor.maxPixelsHigh = UInt32(preset.height)
+            descriptor.sizeInMillimeters = preset.sizeInMillimeters()
+            descriptor.vendorID = DisplayIdentity.vendorID
+            descriptor.productID = DisplayIdentity.productID
+            descriptor.serialNum = serial
+            descriptor.whitePoint = CGPoint(x: 0.3125, y: 0.3291)
+            descriptor.redPrimary = CGPoint(x: 0.6797, y: 0.3203)
+            descriptor.greenPrimary = CGPoint(x: 0.2559, y: 0.6983)
+            descriptor.bluePrimary = CGPoint(x: 0.1494, y: 0.0557)
+
+            if let display = CGVirtualDisplay(descriptor: descriptor) {
+                madeDisplay = display
+                serialUsed = serial
+                break
+            }
+            NSLog(
+                "ResSwitch: identity 0x%08x still in use for %@; trying next slot",
+                serial,
+                preset.displayName
+            )
+        }
+
+        guard let display = madeDisplay, let serialUsed else {
             throw VirtualDisplayError.createFailed
         }
 
@@ -421,7 +439,8 @@ final class VirtualDisplayController {
         NSLog(
             "ResSwitch: created virtual display #\(display.displayID) " +
             "\(preset.pixelLabel) logical=\(logicalWidth)×\(logicalHeight) " +
-            "modes=\(settings.modes.count) hiDPI=\(hiDPI) mode=\(preset.scaleMode.rawValue)"
+            "modes=\(settings.modes.count) hiDPI=\(hiDPI) mode=\(preset.scaleMode.rawValue) " +
+            "identity=0x\(String(format: "%08x", serialUsed))"
         )
         return (display, display.displayID, birth)
     }

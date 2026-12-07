@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusMenuItem: NSMenuItem!
     private var presetItems: [String: NSMenuItem] = [:]
     private var closeMenuItem: NSMenuItem!
+    private var cleanupItem: NSMenuItem!
     private var quitItem: NSMenuItem!
     private var customResolutionsItem: NSMenuItem!
     private var customResolutionsMenu: NSMenu!
@@ -37,6 +38,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         setupStatusItem()
         refreshMenu()
+
+        // Older builds left one ICC per switch behind. Surface it once in the
+        // log so a sluggish ColorSync is easy to trace back to ResSwitch.
+        let staleCount = DisplayProfileHygiene.staleProfileCount()
+        if staleCount > 0 {
+            NSLog(
+                "ResSwitch: %d legacy display profile(s) in %@ — " +
+                "use \"Clean Up Stale Display Data…\" to remove them",
+                staleCount,
+                DisplayProfileHygiene.profileDirectory.path
+            )
+        }
     }
 
     deinit {
@@ -151,6 +164,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        cleanupItem = NSMenuItem(
+            title: "Clean Up Stale Display Data…",
+            action: #selector(cleanUpStaleDisplayData),
+            keyEquivalent: ""
+        )
+        cleanupItem.target = self
+        cleanupItem.toolTip =
+            "Move ResSwitch's leftover ColorSync profiles to the Desktop and rebuild the " +
+            "ColorSync device registry. Needs an administrator password."
+        menu.addItem(cleanupItem)
+
+        menu.addItem(.separator())
+
         quitItem = NSMenuItem(
             title: "Quit ResSwitch",
             action: #selector(quit),
@@ -195,6 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshCustomResolutionsMenu(locked: locked)
 
         closeMenuItem.isEnabled = controller.canClose
+        refreshCleanupItem(locked: locked)
 
         if let button = statusItem.button {
             button.appearsDisabled = locked
@@ -304,6 +331,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 .foregroundColor: color
             ]
         )
+    }
+
+    private func refreshCleanupItem(locked: Bool) {
+        guard cleanupItem != nil else { return }
+        let staleCount = DisplayProfileHygiene.staleProfileCount()
+        if staleCount > 0 {
+            cleanupItem.title = "Clean Up Stale Display Data… (\(staleCount))"
+        } else {
+            cleanupItem.title = "Clean Up Stale Display Data…"
+        }
+        // Moving the ICC file of the display that is currently in use would
+        // force ColorSync to rebuild it mid-session; ask the user to close the
+        // virtual display first instead.
+        let hasActiveDisplay = controller.activePreset != nil
+        cleanupItem.isEnabled = !locked && !hasActiveDisplay
+        cleanupItem.toolTip = hasActiveDisplay
+            ? "Close the virtual display first, then clean up."
+            : "Move ResSwitch's leftover ColorSync profiles to the Desktop and rebuild " +
+              "the ColorSync device registry. Needs an administrator password."
+    }
+
+    @objc private func cleanUpStaleDisplayData() {
+        guard !controller.isBusy, !controller.isTerminating else { return }
+        let count = DisplayProfileHygiene.staleProfileCount()
+        guard count > 0 else {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "Nothing to clean up"
+            alert.informativeText =
+                "No ResSwitch profiles were found in /Library/ColorSync/Profiles/Displays."
+            alert.addButton(withTitle: "OK")
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+            return
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Clean up \(count) stale display profile(s)?"
+        alert.informativeText = """
+        Older ResSwitch versions wrote one colour profile per switch. They will be moved to a \
+        dated folder on your Desktop, then the ColorSync device-registry cache is deleted and \
+        rebuilt from the displays that are connected right now.
+
+        This resets custom colour-profile assignments on every display to the system default, \
+        and asks for an administrator password.
+        """
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Clean Up")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+
+        DisplayProfileHygiene.cleanUp { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let cleanup):
+                let done = NSAlert()
+                done.alertStyle = .informational
+                done.messageText = "Cleaned up \(cleanup.movedProfiles) profile(s)"
+                done.informativeText =
+                    "Backup: \(cleanup.backupURL.path)\n\n" +
+                    "ColorSync has been restarted. Open System Settings › Displays to verify."
+                done.addButton(withTitle: "OK")
+                NSApp.activate(ignoringOtherApps: true)
+                done.runModal()
+            case .failure(let error):
+                if let cleanupError = error as? DisplayProfileHygiene.CleanupError,
+                   case .cancelled = cleanupError {
+                    return
+                }
+                self.present(error: error)
+            }
+            self.refreshMenu()
+        }
     }
 
     // MARK: - Actions

@@ -51,6 +51,25 @@ ResSwitch 不会主动修改主屏，避免影响你本地的窗口布局。如�
 
 macOS 在睡眠/唤醒时可能重建显示拓扑。唤醒后打开菜单，如果状态显示“未启用”，重新点一次预设即可。当前版本不会在唤醒后自动重建。
 
+### 打开「系统设置 › 显示器」很卡 / 一直转圈
+
+先看是不是旧版本留下的 ColorSync 配置太多。1.0.16 及更早的版本每次切换都给虚拟屏随机序列号，macOS 会把每次切换当成新显示器，在 `/Library/ColorSync/Profiles/Displays` 写一个 `ResSwitch · ….icc`，并在 ColorSync 设备注册表里加一条记录。文件属于 root、不会自动删除；累积几百个后，ColorSync 重建 profile 缓存要十几到几十秒，而「显示器」面板正好在主线程上等这个缓存。
+
+确认方法：
+
+```bash
+ls /Library/ColorSync/Profiles/Displays | grep -c '^ResSwitch'
+```
+
+数字明显大于「用过的预设数」就说明有残留。清理：
+
+1. 菜单栏图标 › `Clean Up Stale Display Data… (N)`（需要管理员密码），或
+2. `sudo scripts/cleanup-colorsync.sh`。
+
+清理会把这些 ICC 移到桌面的备份文件夹，并删除 `/Library/Caches/ColorSync/com.apple.colorsync.devices`（ColorSync 会按当前真实显示器重建）。代价是各显示器的自定义色彩配置关联恢复系统默认。
+
+1.0.17 起每个预设使用稳定身份，同一预设复用同一个 ICC，不再增长；`--identity-report` 可查看。
+
 ### 为什么 15 英寸 MacBook Pro（2880×1800）远程要用 HiDPI？
 
 15 英寸 MacBook Pro（2016–2019）的原生面板是 2880×1800，macOS 默认逻辑尺寸是 1440×900，也就是每个逻辑点由 2×2 个物理像素渲染。
@@ -117,6 +136,7 @@ defaults delete com.liumin.resswitch 2>/dev/null || true
 - 命名自定义分辨率以 JSON 保存在 `UserDefaults` 的 `customResolutions` 键；每项包含稳定 UUID、名称、客户端像素和 HiDPI。加载时过滤非法项，编辑保留 UUID 与菜单位置，删除只移除保存项、不释放虚拟屏。
 - 内置预设的缩放由 `supportsHiDPI` 固定决定，自定义项由保存的 `hiDPI` 固定决定；控制器不再读写 `scaleMode`，也没有全局 1×/2× 切换。
 - 每次切换先创建新虚拟屏，等待上线并稳定至少 2.5 秒，再显式应用目标模式并回读确认，最后释放旧虚拟屏。
+- 虚拟屏身份（`vendorID 0x5253` + `productID` + 序列号）由 `DisplayIdentity` 按预设确定性生成：同一预设永远是同一身份，因此 macOS 始终复用同一个 ICC 与同一条 ColorSync 设备记录。每个预设保留 4 个槽位，仅在“上一个同预设实例尚未销毁”的极短窗口内顺延，保证快速来回切换不会因身份重复而创建失败，同时把残留上限钉死在 4 个/预设。
 - 目标模式由短生命周期子进程（`--set-mode`）应用；这是为了绕开 macOS 26/27 “主进程读不到自己新建虚拟屏模式列表”的限制。4K 点对点、5K 和自定义 2× 都走这条路径。
 - 释放过早可能让 WindowServer 的显示配置卡死，所以代码里做了最小存活时间保护。
 - 退出 App 时会等新屏稳定后再释放，但等待有上限（普通退出 8 秒、系统关机 3 秒），不会无限挂起。
@@ -132,6 +152,7 @@ defaults delete com.liumin.resswitch 2>/dev/null || true
 ```bash
 ./dist/ResSwitch.app/Contents/MacOS/ResSwitch --version
 ./dist/ResSwitch.app/Contents/MacOS/ResSwitch --list
+./dist/ResSwitch.app/Contents/MacOS/ResSwitch --identity-report
 ```
 
 创建一块指定预设的虚拟屏，等待稳定后自动释放（不带 id 时使用默认的 1080p）：

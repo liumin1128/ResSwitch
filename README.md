@@ -14,7 +14,7 @@
 
 > A tiny macOS menu bar utility for switching virtual display resolutions — 1080p to 5K, named custom sizes, HiDPI.
 >
-> **最新版本 1.0.16**：4K / 5K 固定 HiDPI，菜单和状态行现在会明确标出 `· HiDPI`；一级菜单为 1080p / 2K / 4K / 5K / Ultrawide，其余尺寸可用命名自定义分辨率保存。详见 [CHANGELOG](CHANGELOG.md)。
+> **最新版本 1.0.17**：虚拟屏改用**稳定身份**，长期使用后打开「系统设置 › 显示器」不再卡顿；新增 `Clean Up Stale Display Data…` 清理旧版本留下的 ColorSync 残留。界面与 1.0.16 一致（4K / 5K 标 `· HiDPI`）。详见 [CHANGELOG](CHANGELOG.md)。
 
 ## 为什么用它
 
@@ -69,7 +69,7 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 
 ## 安装
 
-1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.16.zip`
+1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.17.zip`
 2. 解压，把 `ResSwitch.app` 拖进「应用程序」
 3. 双击打开
 
@@ -114,6 +114,8 @@ Custom Resolutions  ▸
     Remove Custom Resolution ▸
 ────────────────────────
 Close Virtual Display
+────────────────────────
+Clean Up Stale Display Data… (N)
 ────────────────────────
 Quit ResSwitch
 ```
@@ -166,9 +168,23 @@ ResSwitch · 15-inch MacBook Pro
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest 4k
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800 --1x
+./ResSwitch.app/Contents/MacOS/ResSwitch --identity-report
 ```
 
-`--list` 只读，不会创建虚拟屏；`--selftest` / `--selftest-custom` 会短暂创建一块测试屏，然后自动释放。`--selftest-custom` 默认在尺寸支持时使用 2×，加 `--1x` 可测试点对点模式。
+`--list` 与 `--identity-report` 只读，不会创建虚拟屏；`--selftest` / `--selftest-custom` 会短暂创建一块测试屏，然后自动释放。`--selftest-custom` 默认在尺寸支持时使用 2×，加 `--1x` 可测试点对点模式。
+
+## 清理遗留的色彩配置文件
+
+1.0.16 及更早的版本每次切换都会给虚拟屏生成一个随机序列号。macOS 因此把每次切换都当成一块新显示器，在 `/Library/ColorSync/Profiles/Displays` 里写一个 `ResSwitch · ….icc`，并在 ColorSync 设备注册表里加一条记录。这些文件属于 root、不会自动删除；积累到几百个之后，ColorSync 重建缓存会变得非常慢，典型症状是**打开「系统设置 › 显示器」卡十几到几十秒**，同时 `colorsync.useragent` / `colorsyncd` 持续吃满一个 CPU 核。
+
+1.0.17 起虚拟屏改用**稳定身份**：序列号按预设确定性生成，同一预设始终复用同一个 ICC（每个预设最多 4 个槽位，用于极短时间内的连续切换），不再产生新的残留。命令行 `--identity-report` 可以查看每个预设的稳定身份。
+
+已经产生的残留可以这样清理：
+
+- 菜单栏图标 › `Clean Up Stale Display Data… (N)`：把 ResSwitch 的 ICC 移到桌面的 `ResSwitch-Cleanup-<时间>` 文件夹，删除 ColorSync 设备注册表缓存并重启相关进程；需要管理员密码。
+- 或直接运行：`sudo scripts/cleanup-colorsync.sh`。
+
+> 清空 ColorSync 设备注册表缓存后，所有显示器上自定义的色彩配置文件关联会恢复为系统默认；默认配置下无感。清理前如果虚拟屏正在使用，先点 `Close Virtual Display`。
 
 ## 构建
 
@@ -182,7 +198,7 @@ ResSwitch · 15-inch MacBook Pro
 
 ```text
 dist/ResSwitch.app
-dist/ResSwitch-1.0.16.zip
+dist/ResSwitch-1.0.17.zip
 ```
 
 ## 已知限制
@@ -192,6 +208,7 @@ dist/ResSwitch-1.0.16.zip
 - 每块虚拟屏只创建一个主模式；连续快速切换会排队或提示“正在切换”；
 - 4K / 5K 的 1× 变体需要用自定义分辨率保存，内置预设不再提供全局 1× 切换；
 - 不处理睡眠唤醒后的自动恢复，唤醒后重新点一次预设即可；
+- 旧版本留下的 ICC 需要一次性清理（见「清理遗留的色彩配置文件」）；1.0.17 起不再产生新的残留；
 - **无头部署风险**：如果这台 Mac 没有物理屏，ResSwitch 的虚拟屏就是唯一屏幕。退出/关闭后系统将没有画面，请确保有物理屏、远程工具自身虚拟屏或 SSH 等恢复手段。
 
 更多限制和设计说明见 [docs/DETAILS.md](docs/DETAILS.md)；版本历史见 [CHANGELOG.md](CHANGELOG.md)。
@@ -203,7 +220,7 @@ ResSwitch/
 ├── Package.swift
 ├── Sources/
 │   ├── CGVirtualDisplayBridge/      # 私有 Objective-C 类声明
-│   └── ResSwitch/                   # App、菜单、控制器、预设
+│   └── ResSwitch/                   # App、菜单、控制器、预设、显示身份与清理
 ├── Resources/                       # Info.plist、AppIcon
 ├── scripts/                         # 构建与图标生成
 ├── docs/

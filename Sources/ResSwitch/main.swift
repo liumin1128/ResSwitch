@@ -4,7 +4,7 @@ import Foundation
 private let arguments = CommandLine.arguments
 
 if arguments.contains("--version") {
-    print("ResSwitch 1.0.16")
+    print("ResSwitch 1.0.17")
     exit(0)
 }
 
@@ -22,11 +22,25 @@ if arguments.contains("--help") || arguments.contains("-h") {
           ResSwitch --selftest-custom <width> <height> [--1x] [--hold <seconds>]
                                        Create a custom-size test display
           ResSwitch --selftest-switch  Switch 1080p → 4K, then release
+          ResSwitch --identity-report  Print the stable display identity of each preset
           ResSwitch --version          Print version
 
         Presets: 1080p, 2k, 4k, 5k, 3440
         """
     )
+    exit(0)
+}
+
+if arguments.contains("--identity-report") {
+    print("ResSwitch display identities")
+    for preset in Preset.all {
+        print("")
+        print("\(preset.id)  \(preset.displayName)")
+        print("  key:     \(DisplayIdentity.identityKey(for: preset))")
+        let serials = DisplayIdentity.serials(for: preset)
+            .map { String(format: "0x%08x", $0) }
+        print("  serials: \(serials.joined(separator: ", "))")
+    }
     exit(0)
 }
 
