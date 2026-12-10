@@ -44,6 +44,18 @@ enum DisplayProfileHygiene {
     )
     static let profileNamePrefix = "ResSwitch"
 
+    /// Sandboxed App Store builds cannot run the privileged cleanup script or
+    /// write to `/Library`, so the feature is compiled out there. 1.0.17 keeps
+    /// a stable identity per preset, so App Store users never accumulate the
+    /// stray profiles this cleans up in the first place.
+    static var isAvailable: Bool {
+        #if APP_STORE
+        return false
+        #else
+        return true
+        #endif
+    }
+
     /// ICC files in the system profile directory that carry a ResSwitch prefix.
     static func staleProfiles() -> [URL] {
         guard let names = try? FileManager.default.contentsOfDirectory(

@@ -9,3 +9,7 @@ Resources/AppIcon.iconset/
 
 # macOS
 .DS_Store
+
+# App Store build staging + signed pkg + provisioning profile
+build/
+*.pkg

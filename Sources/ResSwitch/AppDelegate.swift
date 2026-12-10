@@ -41,7 +41,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Older builds left one ICC per switch behind. Surface it once in the
         // log so a sluggish ColorSync is easy to trace back to ResSwitch.
-        let staleCount = DisplayProfileHygiene.staleProfileCount()
+        let staleCount = DisplayProfileHygiene.isAvailable
+            ? DisplayProfileHygiene.staleProfileCount()
+            : 0
         if staleCount > 0 {
             NSLog(
                 "ResSwitch: %d legacy display profile(s) in %@ — " +
@@ -164,16 +166,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        cleanupItem = NSMenuItem(
-            title: "Clean Up Stale Display Data…",
-            action: #selector(cleanUpStaleDisplayData),
-            keyEquivalent: ""
-        )
-        cleanupItem.target = self
-        cleanupItem.toolTip =
-            "Move ResSwitch's leftover ColorSync profiles to the Desktop and rebuild the " +
-            "ColorSync device registry. Needs an administrator password."
-        menu.addItem(cleanupItem)
+        // App Store builds run sandboxed and cannot escalate for the ColorSync
+        // cleanup, so the entry is compiled out there.
+        if DisplayProfileHygiene.isAvailable {
+            cleanupItem = NSMenuItem(
+                title: "Clean Up Stale Display Data…",
+                action: #selector(cleanUpStaleDisplayData),
+                keyEquivalent: ""
+            )
+            cleanupItem.target = self
+            cleanupItem.toolTip =
+                "Move ResSwitch's leftover ColorSync profiles to the Desktop and rebuild the " +
+                "ColorSync device registry. Needs an administrator password."
+            menu.addItem(cleanupItem)
+        }
 
         menu.addItem(.separator())
 
