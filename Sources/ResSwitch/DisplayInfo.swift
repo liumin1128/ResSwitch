@@ -14,6 +14,16 @@ enum DisplayInfo {
         CGDisplayCopyDisplayMode(id)
     }
 
+    /// Whether the display is currently running the exact screenshot-pixel and
+    /// logical-point mode requested by `preset`.
+    static func currentModeMatches(_ id: CGDirectDisplayID, preset: Preset) -> Bool {
+        guard let mode = currentMode(id) else { return false }
+        return mode.width == preset.logicalWidth &&
+            mode.height == preset.logicalHeight &&
+            mode.pixelWidth == preset.width &&
+            mode.pixelHeight == preset.height
+    }
+
     static func describe(_ id: CGDirectDisplayID) -> String {
         let bounds = CGDisplayBounds(id)
         let mode = currentMode(id)

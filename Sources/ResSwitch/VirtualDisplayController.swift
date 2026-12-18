@@ -85,6 +85,14 @@ final class VirtualDisplayController {
     private var staleConfirmationWorkItem: DispatchWorkItem?
     private var terminationCompletion: (() -> Void)?
     private let minimumLifetime: TimeInterval = 2.5
+    /// Removing the old display makes WindowServer re-evaluate the new one's
+    /// configuration, often replacing the just-verified native mode with its
+    /// "safe, default" scaled mode. Keep the switch busy until the target has
+    /// survived that reconfiguration.
+    private let postRetirementDelay: TimeInterval = 0.4
+    private let modeStabilityWindow: TimeInterval = 0.6
+    private let modeRecoveryTimeout: TimeInterval = 6.0
+    private let maxModeApplyAttempts = 3
 
     private init() {
         CGDisplayRegisterReconfigurationCallback(displayReconfigurationCallback, nil)
@@ -147,8 +155,18 @@ final class VirtualDisplayController {
     /// the menu opens and after macOS reconfigures displays.
     func refreshState() {
         guard !isTerminating else { return }
-        guard !isBusy, let id = displayID, activePreset != nil else { return }
-        guard !isDisplayOnline(id) else { return }
+        guard !isBusy, let id = displayID, let preset = activePreset, display != nil else { return }
+
+        if isDisplayOnline(id) {
+            // While a display is asleep its mode is irrelevant. A wake
+            // notification runs this check again and restores the target if
+            // WindowServer left the display in its fallback scaled mode.
+            guard CGDisplayIsAsleep(id) == 0 else { return }
+            if !targetModeMatches(id, preset: preset) {
+                beginModeRecovery(id, preset: preset)
+            }
+            return
+        }
 
         // Display reconfiguration can transiently omit a display. Confirm the
         // loss before dropping the active state.
@@ -208,7 +226,33 @@ final class VirtualDisplayController {
            let id = displayID,
            display != nil,
            isDisplayOnline(id) {
-            completion(.success(()))
+            guard !targetModeMatches(id, preset: preset) else {
+                completion(.success(()))
+                return
+            }
+
+            // The menu still marks this preset as active after WindowServer
+            // has silently downgraded the mode. Clicking it again must repair
+            // the display instead of returning success without doing anything.
+            NSLog(
+                "ResSwitch: active display #\(id) is at \(currentModeLabel(id)); " +
+                "restoring requested mode"
+            )
+            isBusy = true
+            ensureTargetMode(
+                id,
+                preset: preset,
+                initialDelay: 0.1,
+                timeout: modeRecoveryTimeout
+            ) { [weak self] restored in
+                guard let self else { return }
+                self.isBusy = false
+                if restored || self.isTerminating {
+                    completion(.success(()))
+                } else {
+                    completion(.failure(VirtualDisplayError.modeNotApplied))
+                }
+            }
             return
         }
 
@@ -247,12 +291,29 @@ final class VirtualDisplayController {
                 self.displayID = created.id
                 self.activePreset = preset
                 self.bornAt = created.bornAt
-                self.isBusy = false
 
                 if let oldDisplay {
                     self.retire(oldDisplay, bornAt: oldBirth ?? Date.distantPast)
                 }
-                completion(.success(()))
+
+                // The mode was verified while the old display still existed.
+                // Retiring it can make WindowServer immediately rewrite the
+                // new display's mode to the scaled default, so confirm the
+                // target only after that reconfiguration has happened.
+                self.ensureTargetMode(
+                    created.id,
+                    preset: preset,
+                    initialDelay: oldDisplay == nil ? 0.1 : self.postRetirementDelay,
+                    timeout: self.modeRecoveryTimeout
+                ) { [weak self] restored in
+                    guard let self else { return }
+                    self.isBusy = false
+                    if restored || self.isTerminating {
+                        completion(.success(()))
+                    } else {
+                        completion(.failure(VirtualDisplayError.modeNotApplied))
+                    }
+                }
             }
         }
     }
@@ -513,6 +574,196 @@ final class VirtualDisplayController {
         }
 
         waitForOnline()
+    }
+
+    // MARK: - Mode recovery
+
+    private func targetModeMatches(_ id: CGDirectDisplayID, preset: Preset) -> Bool {
+        DisplayInfo.currentModeMatches(id, preset: preset)
+    }
+
+    /// Called after display reconfiguration or when the menu opens. The display
+    /// is online but WindowServer has replaced its target mode; restore it
+    /// without rebuilding the virtual display.
+    private func beginModeRecovery(_ id: CGDirectDisplayID, preset: Preset) {
+        guard !isBusy, !isTerminating else { return }
+        isBusy = true
+        NSLog(
+            "ResSwitch: display #\(id) drifted to \(currentModeLabel(id)); " +
+            "restoring \(preset.pixelLabel) \(preset.usesHiDPI ? "HiDPI" : "1x")"
+        )
+
+        ensureTargetMode(
+            id,
+            preset: preset,
+            initialDelay: 0.15,
+            timeout: modeRecoveryTimeout
+        ) { [weak self] restored in
+            guard let self else { return }
+            self.isBusy = false
+            if restored {
+                NSLog("ResSwitch: restored display #\(id) to \(preset.pixelLabel)")
+            } else if !self.isTerminating {
+                NSLog(
+                    "ResSwitch: could not restore display #\(id) " +
+                    "(current \(self.currentModeLabel(id)))"
+                )
+                // If the display is awake, try again on the next
+                // reconfiguration tick. While it is asleep we intentionally
+                // wait for its wake notification instead of fighting sleep.
+                if self.activePreset == preset,
+                   self.displayID == id,
+                   self.isDisplayOnline(id),
+                   CGDisplayIsAsleep(id) == 0 {
+                    self.scheduleReconfigurationCheck()
+                }
+            }
+        }
+    }
+
+    /// Poll the real display mode until `preset`'s mode has stayed in place for
+    /// a full stability window. A matching helper exit is not enough: releasing
+    /// the old display or a power-state change can make WindowServer rewrite
+    /// the mode immediately afterwards.
+    private func ensureTargetMode(
+        _ id: CGDirectDisplayID,
+        preset: Preset,
+        initialDelay: TimeInterval,
+        timeout: TimeInterval,
+        completion: @escaping (Bool) -> Void
+    ) {
+        let deadline = DispatchTime.now() + timeout
+        var attempts = 0
+        var applying = false
+        var stableSince: Date?
+        var finished = false
+
+        func finish(_ ok: Bool) {
+            guard !finished else { return }
+            finished = true
+            completion(ok)
+        }
+
+        func handleSample(_ matches: Bool) {
+            guard !finished else { return }
+            if matches {
+                let now = Date()
+                if stableSince == nil {
+                    stableSince = now
+                } else if now.timeIntervalSince(stableSince!) >= modeStabilityWindow {
+                    finish(true)
+                    return
+                }
+            } else {
+                stableSince = nil
+                if !applying, !isTerminating, attempts < maxModeApplyAttempts {
+                    attempts += 1
+                    applying = true
+                    applyModeExternally(id, preset: preset) { [weak self] applied in
+                        guard let self else { return }
+                        applying = false
+                        if !applied, !self.isTerminating {
+                            NSLog(
+                                "ResSwitch: mode restore attempt \(attempts) for display #\(id) failed " +
+                                "(current \(self.currentModeLabel(id)))"
+                            )
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { poll() }
+                    }
+                    return
+                }
+            }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { poll() }
+        }
+
+        func poll() {
+            guard !finished else { return }
+            if DispatchTime.now() >= deadline {
+                NSLog(
+                    "ResSwitch: display #\(id) did not stay at target mode " +
+                    "(current \(currentModeLabel(id)))"
+                )
+                finish(false)
+                return
+            }
+            guard isDisplayOnline(id) else {
+                stableSince = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { poll() }
+                return
+            }
+            guard CGDisplayIsAsleep(id) == 0 else {
+                // Don't wake (or fight) a display that is entering sleep. Its
+                // wake callback calls refreshState() and restarts this check.
+                stableSince = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { poll() }
+                return
+            }
+
+            // Read through a fresh helper when this process cannot see the
+            // newly created display's mode. Treating "unknown" as "wrong"
+            // would spawn a helper in a loop and time out the self-test; it
+            // would also miss real drift on systems where the main process can
+            // read the mode normally.
+            readCurrentModeMatches(id, preset: preset) { matches in
+                handleSample(matches)
+            }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + initialDelay) { poll() }
+    }
+
+    private func readCurrentModeMatches(
+        _ id: CGDirectDisplayID,
+        preset: Preset,
+        completion: @escaping (Bool) -> Void
+    ) {
+        if DisplayInfo.currentMode(id) != nil {
+            completion(DisplayInfo.currentModeMatches(id, preset: preset))
+            return
+        }
+        queryModeExternally(id, preset: preset, completion: completion)
+    }
+
+    /// Ask a fresh process whether the display currently runs the target mode.
+    /// A process that created the display can receive nil from
+    /// CGDisplayCopyDisplayMode for that display on macOS 26/27.
+    private func queryModeExternally(
+        _ id: CGDirectDisplayID,
+        preset: Preset,
+        completion: @escaping (Bool) -> Void
+    ) {
+        guard let executable = Bundle.main.executableURL else {
+            completion(false)
+            return
+        }
+
+        let helper = Process()
+        helper.executableURL = executable
+        helper.arguments = [
+            "--query-mode",
+            "\(id)",
+            "\(preset.logicalWidth)",
+            "\(preset.logicalHeight)",
+            "\(preset.width)",
+            "\(preset.height)"
+        ]
+        helper.standardOutput = FileHandle.nullDevice
+        helper.standardError = FileHandle.nullDevice
+        helper.terminationHandler = { finished in
+            DispatchQueue.main.async { completion(finished.terminationStatus == 0) }
+        }
+
+        do {
+            try helper.run()
+        } catch {
+            completion(false)
+            return
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            if helper.isRunning { helper.terminate() }
+        }
     }
 
     /// Apply the preset's mode from a freshly started copy of this executable.

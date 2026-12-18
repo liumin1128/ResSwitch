@@ -14,7 +14,7 @@
 
 > A tiny macOS menu bar utility for switching virtual display resolutions — 1080p to 5K, named custom sizes, HiDPI.
 >
-> **最新版本 1.0.17**：虚拟屏改用**稳定身份**，长期使用后打开「系统设置 › 显示器」不再卡顿；新增 `Clean Up Stale Display Data…` 清理旧版本留下的 ColorSync 残留。界面与 1.0.16 一致（4K / 5K 标 `· HiDPI`）。详见 [CHANGELOG](CHANGELOG.md)。
+> **最新版本 1.0.18**：修复运行一段时间或切换几次后画面变糊的问题。macOS 在释放旧虚拟屏、或显示器休眠/唤醒重配时，可能把自定义 1× 虚拟屏降级成缩放模式；现在 ResSwitch 会等重配后确认目标模式稳定，并在重配、唤醒、打开菜单或再次点击当前预设时自动校验和恢复。详见 [CHANGELOG](CHANGELOG.md)。
 
 ## 为什么用它
 
@@ -35,7 +35,8 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 - **固定推荐模式 + 自定义 HiDPI**：4K / 5K 固定 HiDPI（菜单和状态行显示 `· HiDPI`），1080p / 2K / Ultrawide 为 1×；自定义项单独选择 HiDPI。
 - **菜单栏常驻**：无 Dock 图标；点击预设即可创建或切换。
 - **安全释放**：退出 App 自动释放；虚拟屏是唯一在线屏时，关闭/退出前会二次确认。
-- **只读诊断**：`--list` 查看当前显示器和模式；`--selftest` / `--selftest-custom` 创建测试屏并自动释放。
+- **模式守护**：释放旧屏、显示器重配/唤醒和打开菜单时校验实际模式，发现被 macOS 降级到缩放模式就自动恢复；重复点击当前预设也能修复。
+- **诊断与自检**：`--list` 查看当前显示器和模式；`--selftest` / `--selftest-custom` 创建测试屏并自动释放；`--selftest-switch` 回归验证切换后的模式稳定性与漂移自动恢复。
 - **本地优先**：不联网、不请求辅助功能/屏幕录制、不收集任何数据。
 
 ## 界面
@@ -63,13 +64,13 @@ ResSwitch 只在需要时创建一块虚拟显示器，按客户端需要的像�
 
 4K / 5K 的 1× 变体也可以保存为自定义分辨率（例如 `4K 1× · 3840×2160 · 不勾 HiDPI`）。4K HiDPI 还可以在「系统设置 › 显示器」里调整为 1680×945、1600×900、1440×810、1280×720 等 HiDPI 观感尺寸。
 
-> 切换后前 2–3 秒，虚拟屏可能先以 1× 上线（菜单显示 `Switching…`）；等 `--set-mode` 应用完成，菜单会勾选并显示 `· HiDPI`，系统设置里的「Looks like」也会变成 1920×1080（4K）或 2560×1440（5K）。
+> 切换后约 3–5 秒内，虚拟屏可能先以 1× 或 macOS 默认缩放模式上线（菜单显示 `Switching…`）；ResSwitch 会等旧屏释放后的重配完成、目标模式稳定至少 0.6 秒，才勾选并显示 `· HiDPI`，系统设置里的「Looks like」也会变成 1920×1080（4K）或 2560×1440（5K）。
 
 > ResSwitch 匹配的是“客户端像素”：远程端按表中的像素推流时，画面刚好铺满。
 
 ## 安装
 
-1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.17.zip`
+1. 从 [Releases](https://github.com/liumin1128/ResSwitch/releases/latest) 下载最新的 `ResSwitch-1.0.18.zip`
 2. 解压，把 `ResSwitch.app` 拖进「应用程序」
 3. 双击打开
 
@@ -84,13 +85,15 @@ App 使用 ad-hoc 签名，没有经过 Apple 公证。首次打开若提示“�
 
 要求 macOS 13+，当前构建为 Apple Silicon（arm64）。
 
+> GitHub Release 的 zip 是 ad-hoc 签名版本。仓库里的 App Store 分发 `.pkg`/带商店描述文件的 `.app` 需要由 App Store 安装验证，**不能**在 App Store 外直接拖进「应用程序」运行；本地联调请按 [App Store 发布记录](docs/appstore-release.md) 使用 ad-hoc 临时重签。
+
 ## 使用
 
 1. 打开 ResSwitch，菜单栏会出现一个显示器图标。
 2. 点图标，选择内置预设；或打开 `Custom Resolutions` 二级菜单，点击已保存的自定义分辨率。2880×1800 的 15 英寸 MacBook Pro 客户端先在自定义里保存 `2880×1800 + HiDPI`。
 3. 点 `New Custom Resolution…` 可新建：填写名称、客户端像素宽高，按需勾选 `HiDPI (2×)`。
-4. 等待 2–4 秒，虚拟屏创建完成，当前预设或自定义分辨率打勾。
-5. 再点其他预设即可切换；`Edit Custom Resolution` / `Remove Custom Resolution` 可修改或删除已保存项；点 `Close Virtual Display` 释放。
+4. 等待约 3–5 秒，虚拟屏创建完成且目标模式稳定后，当前预设或自定义分辨率打勾。
+5. 再点其他预设即可切换；如果发现当前模式异常，直接再点当前已勾选的预设即可触发自动修复；`Edit Custom Resolution` / `Remove Custom Resolution` 可修改或删除已保存项；点 `Close Virtual Display` 释放。
 6. 如果虚拟屏是当前唯一的屏幕，关闭或退出前会先弹出确认。
 
 启动 App 本身**不会**立刻创建虚拟屏；第一次点预设时才创建。
@@ -168,10 +171,11 @@ ResSwitch · 15-inch MacBook Pro
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest 4k
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800 --1x
+./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-switch
 ./ResSwitch.app/Contents/MacOS/ResSwitch --identity-report
 ```
 
-`--list` 与 `--identity-report` 只读，不会创建虚拟屏；`--selftest` / `--selftest-custom` 会短暂创建一块测试屏，然后自动释放。`--selftest-custom` 默认在尺寸支持时使用 2×，加 `--1x` 可测试点对点模式。
+`--list` 与 `--identity-report` 只读，不会创建虚拟屏；`--selftest` / `--selftest-custom` 会短暂创建一块测试屏，然后自动释放；`--selftest-switch` 会连续切换 1080p → 4K → 1080×900 1× → 3440×1348 1× → 1080p，确认每次释放旧屏后模式仍然正确，并主动注入一次缩放模式回退验证自动恢复。自检会改变显示拓扑，运行前请保存工作并准备备用显示通道。`--selftest-custom` 默认在尺寸支持时使用 2×，加 `--1x` 可测试点对点模式。
 
 ## 清理遗留的色彩配置文件
 
@@ -198,7 +202,8 @@ ResSwitch · 15-inch MacBook Pro
 
 ```text
 dist/ResSwitch.app
-dist/ResSwitch-1.0.17.zip
+dist/ResSwitch-1.0.18.zip
+dist/ResSwitch-1.0.18.zip.sha256
 ```
 
 ## 已知限制
@@ -207,7 +212,7 @@ dist/ResSwitch-1.0.17.zip
 - 切换是“新建目标屏 → 等待稳定 → 释放旧屏”，会有一次显示拓扑变化；
 - 每块虚拟屏只创建一个主模式；连续快速切换会排队或提示“正在切换”；
 - 4K / 5K 的 1× 变体需要用自定义分辨率保存，内置预设不再提供全局 1× 切换；
-- 不处理睡眠唤醒后的自动恢复，唤醒后重新点一次预设即可；
+- 显示器休眠/唤醒后如果虚拟屏仍然在线，1.0.18 起会自动校验并恢复目标模式；如果系统重建拓扑导致虚拟屏离线，仍需重新点一次预设重建；
 - 旧版本留下的 ICC 需要一次性清理（见「清理遗留的色彩配置文件」）；1.0.17 起不再产生新的残留；
 - **无头部署风险**：如果这台 Mac 没有物理屏，ResSwitch 的虚拟屏就是唯一屏幕。退出/关闭后系统将没有画面，请确保有物理屏、远程工具自身虚拟屏或 SSH 等恢复手段。
 

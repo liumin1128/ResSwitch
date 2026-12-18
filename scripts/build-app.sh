@@ -6,9 +6,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 APP_NAME="ResSwitch"
-VERSION="1.0.17"
+VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
 APP="$ROOT/dist/$APP_NAME.app"
 ZIP="$ROOT/dist/$APP_NAME-$VERSION.zip"
+SHA="$ZIP.sha256"
 
 echo "== Building release executable"
 swift build -c release --product "$APP_NAME"
@@ -37,9 +38,13 @@ echo "== Creating zip"
 rm -f "$ZIP"
 ditto -c -k --norsrc --noextattr --keepParent "$APP" "$ZIP"
 
+echo "== Writing SHA-256"
+(cd "$ROOT/dist" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$SHA")")
+
 echo ""
 echo "✅ $APP"
 echo "✅ $ZIP"
+echo "✅ $SHA"
 echo ""
 echo "Run: open \"$APP\""
 echo "Self-test: \"$APP/Contents/MacOS/$APP_NAME\" --selftest 4k"
