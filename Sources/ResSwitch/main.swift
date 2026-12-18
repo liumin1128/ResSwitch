@@ -3,7 +3,7 @@ import Foundation
 
 private let arguments = CommandLine.arguments
 private let appVersion =
-    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.18"
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.19"
 
 if arguments.contains("--version") {
     print("ResSwitch \(appVersion)")
@@ -289,11 +289,12 @@ private func runSwitchTest() -> Never {
         print("")
         RunLoop.main.run(until: Date().addingTimeInterval(0.8))
 
-        // Inject the same kind of fallback WindowServer produced after a
-        // display sleep transition, then make sure ResSwitch notices and
-        // restores the target without recreating the virtual display.
+        // Change to another mode the way System Settings' "Looks like" picker
+        // would. ResSwitch must respect that choice instead of reverting it in
+        // the background; clicking the active preset again is the explicit
+        // request to restore the preset's mode.
         if index == 3 {
-            print("== Inject mode drift on display #\(id)")
+            print("== Inject an alternate mode on display #\(id)")
             guard injectAlternateMode(displayID: id, preset: preset) else {
                 print("❌ Could not switch display #\(id) to an alternate mode")
                 allOK = false
@@ -307,15 +308,33 @@ private func runSwitchTest() -> Never {
             }
             print("… injected: \(DisplayInfo.describe(id))")
 
-            // The display reconfiguration callback should repair it; calling
-            // refreshState explicitly also covers the menu-open path. Either
-            // way, no new apply() is issued.
-            controller.refreshState()
-            let becameIdle = wait(until: { !controller.isBusy }, timeout: 15)
+            // Give the reconfiguration callback and a menu-open check time to
+            // run. Neither may take the mode away from the user.
+            RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+            guard !freshModeMatches(displayID: id, preset: preset) else {
+                print("❌ ResSwitch automatically reverted a manually selected mode")
+                allOK = false
+                break
+            }
+            print("✅ Alternate mode left intact (manual selection respected)")
+
+            // Clicking the currently checked preset is an explicit request to
+            // restore its target resolution without rebuilding the display.
+            var repairFinished = false
+            var repairFailure: Error?
+            controller.apply(preset) { result in
+                if case .failure(let error) = result { repairFailure = error }
+                repairFinished = true
+            }
+            let becameIdle = wait(until: { repairFinished }, timeout: 15)
             guard becameIdle,
+                  repairFailure == nil,
                   controller.activePreset == preset,
                   freshModeMatches(displayID: id, preset: preset) else {
-                print("❌ Mode drift was not repaired (current \(DisplayInfo.describe(id)))")
+                print(
+                    "❌ Re-selecting the active preset did not repair the mode " +
+                    "(current \(DisplayInfo.describe(id)))"
+                )
                 allOK = false
                 break
             }
@@ -325,7 +344,7 @@ private func runSwitchTest() -> Never {
                 allOK = false
                 break
             }
-            print("✅ Drift repaired and target mode stayed stable")
+            print("✅ Re-selecting the active preset restored the target mode")
             print("")
         }
     }

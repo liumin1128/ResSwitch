@@ -29,14 +29,22 @@ enum CustomResolution {
     static let hiDPIMinimumWidth = minimumWidth * 2
     static let hiDPIMinimumHeight = minimumHeight * 2
 
-    /// Panel density used for custom displays.
+    /// Panel density used for point-perfect (1×) custom displays.
     ///
-    /// This is the same 27-inch 4K density used by the 4K preset. If macOS
-    /// decides to bring the display up at half size first, that mode is still
-    /// about 81 DPI, above the ~72 DPI activation floor. The requested mode
-    /// is applied by the mode helper afterwards, like the built-in 4K/5K
-    /// presets.
-    static let panelPixelsPerInch = 163.0
+    /// At this non-Retina density macOS considers the requested native mode
+    /// the default and brings the display online at the right pixel size from
+    /// the start. The previous 163 PPI panel made macOS default to a half-size
+    /// scaled mode for a couple of seconds; remote tools (for example UURemote)
+    /// could bind their ScreenCaptureKit stream to that low resolution and keep
+    /// capturing it even after ResSwitch applied the native mode.
+    static let pointPerfectPixelsPerInch = 110.0
+
+    /// Panel density used for custom HiDPI (2×) displays.
+    ///
+    /// The 163 PPI panel keeps the half-sized point mode above macOS's ~72 DPI
+    /// activation floor if the system brings the display up at half size
+    /// before the mode helper applies the requested 2× backing mode.
+    static let hiDPIPixelsPerInch = 163.0
 
     /// A validated custom size. `width`/`height` are client pixels; `hiDPI`
     /// selects a 2x backing store with half-sized logical points.

@@ -155,18 +155,13 @@ final class VirtualDisplayController {
     /// the menu opens and after macOS reconfigures displays.
     func refreshState() {
         guard !isTerminating else { return }
-        guard !isBusy, let id = displayID, let preset = activePreset, display != nil else { return }
-
-        if isDisplayOnline(id) {
-            // While a display is asleep its mode is irrelevant. A wake
-            // notification runs this check again and restores the target if
-            // WindowServer left the display in its fallback scaled mode.
-            guard CGDisplayIsAsleep(id) == 0 else { return }
-            if !targetModeMatches(id, preset: preset) {
-                beginModeRecovery(id, preset: preset)
-            }
-            return
-        }
+        guard !isBusy, let id = displayID, activePreset != nil else { return }
+        // Deliberately do not overwrite the mode when macOS reconfigures a
+        // display. A reconfiguration can be an intentional choice from System
+        // Settings ("Looks like" sizes); silently changing it back would make
+        // the resolution picker appear broken. Only our own switch completion
+        // and an explicit click on the active preset re-assert the target mode.
+        guard !isDisplayOnline(id) else { return }
 
         // Display reconfiguration can transiently omit a display. Confirm the
         // loss before dropping the active state.
@@ -582,49 +577,10 @@ final class VirtualDisplayController {
         DisplayInfo.currentModeMatches(id, preset: preset)
     }
 
-    /// Called after display reconfiguration or when the menu opens. The display
-    /// is online but WindowServer has replaced its target mode; restore it
-    /// without rebuilding the virtual display.
-    private func beginModeRecovery(_ id: CGDirectDisplayID, preset: Preset) {
-        guard !isBusy, !isTerminating else { return }
-        isBusy = true
-        NSLog(
-            "ResSwitch: display #\(id) drifted to \(currentModeLabel(id)); " +
-            "restoring \(preset.pixelLabel) \(preset.usesHiDPI ? "HiDPI" : "1x")"
-        )
-
-        ensureTargetMode(
-            id,
-            preset: preset,
-            initialDelay: 0.15,
-            timeout: modeRecoveryTimeout
-        ) { [weak self] restored in
-            guard let self else { return }
-            self.isBusy = false
-            if restored {
-                NSLog("ResSwitch: restored display #\(id) to \(preset.pixelLabel)")
-            } else if !self.isTerminating {
-                NSLog(
-                    "ResSwitch: could not restore display #\(id) " +
-                    "(current \(self.currentModeLabel(id)))"
-                )
-                // If the display is awake, try again on the next
-                // reconfiguration tick. While it is asleep we intentionally
-                // wait for its wake notification instead of fighting sleep.
-                if self.activePreset == preset,
-                   self.displayID == id,
-                   self.isDisplayOnline(id),
-                   CGDisplayIsAsleep(id) == 0 {
-                    self.scheduleReconfigurationCheck()
-                }
-            }
-        }
-    }
-
     /// Poll the real display mode until `preset`'s mode has stayed in place for
     /// a full stability window. A matching helper exit is not enough: releasing
-    /// the old display or a power-state change can make WindowServer rewrite
-    /// the mode immediately afterwards.
+    /// the old display can make WindowServer rewrite the mode immediately
+    /// afterwards.
     private func ensureTargetMode(
         _ id: CGDirectDisplayID,
         preset: Preset,

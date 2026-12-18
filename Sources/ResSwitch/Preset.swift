@@ -90,15 +90,13 @@ struct Preset: Identifiable, Hashable {
     }
 
     /// A virtual display must not be reported as a comically small monitor.
-    /// Point-perfect mode normally declares a large panel (110 PPI) so macOS
-    /// does not mistake a high-resolution mode for a Retina display and
-    /// silently pick a half-sized "looks like" mode. Custom sizes use a
-    /// 163 PPI panel instead: if macOS does bring them up at half size first,
-    /// that mode is still ~81 DPI, above the ~72 DPI activation floor, and the
-    /// requested 1× mode is applied explicitly afterwards. HiDPI mode declares
-    /// the preset's real density (27" 4K/5K) so macOS picks the intended 2x
-    /// mode. A minimum area of 200 cm² avoids a macOS 26
-    /// online-detection quirk.
+    /// Point-perfect mode declares a non-Retina panel (110 PPI) so macOS makes
+    /// the requested native mode the default instead of a half-sized "looks
+    /// like" mode. This also prevents remote capture tools from latching onto
+    /// a low-resolution stream during display creation. HiDPI mode keeps the
+    /// preset's Retina density (163 PPI for custom sizes) so half-size startup
+    /// stays above the ~72 DPI activation floor. A minimum area of 200 cm²
+    /// avoids a macOS 26 online-detection quirk.
     func sizeInMillimeters() -> CGSize {
         let ppi = usesHiDPI ? hiDPIPixelsPerInch : pointPerfectPixelsPerInch
         var w = Double(width) / ppi * 25.4
@@ -175,8 +173,8 @@ struct Preset: Identifiable, Hashable {
             width: width,
             height: height,
             supportsHiDPI: hiDPI,
-            hiDPIPixelsPerInch: CustomResolution.panelPixelsPerInch,
-            pointPerfectPixelsPerInch: CustomResolution.panelPixelsPerInch,
+            hiDPIPixelsPerInch: CustomResolution.hiDPIPixelsPerInch,
+            pointPerfectPixelsPerInch: CustomResolution.pointPerfectPixelsPerInch,
             hiDPIExtraSizes: [],
             fixedScaleMode: hiDPI ? .hiDPI : .pointPerfect
         )
@@ -203,8 +201,8 @@ struct Preset: Identifiable, Hashable {
             width: definition.width,
             height: definition.height,
             supportsHiDPI: definition.hiDPI,
-            hiDPIPixelsPerInch: CustomResolution.panelPixelsPerInch,
-            pointPerfectPixelsPerInch: CustomResolution.panelPixelsPerInch,
+            hiDPIPixelsPerInch: CustomResolution.hiDPIPixelsPerInch,
+            pointPerfectPixelsPerInch: CustomResolution.pointPerfectPixelsPerInch,
             hiDPIExtraSizes: [],
             customKey: definition.id,
             fixedScaleMode: definition.hiDPI ? .hiDPI : .pointPerfect
