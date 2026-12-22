@@ -91,6 +91,10 @@ final class VirtualDisplayController {
     private var observationGeneration = 0
     private var observedMode: DisplayModeSize?
     private var wakeTarget: CGDirectDisplayID?
+    private var initialLayout: [DisplayPlacement] = []
+    private var observesReconfiguration = false
+    private var readingMode = false
+    private var refreshAfterRead = false
 
     var activePreset: Preset? { active?.target.preset }
     var displayID: CGDirectDisplayID? { active?.id }
@@ -120,7 +124,7 @@ final class VirtualDisplayController {
 
     private convenience init() {
         self.init(backend: DisplayBackend(), defaults: .standard)
-        CGDisplayRegisterReconfigurationCallback(displayReconfigurationCallback, nil)
+        observesReconfiguration = CGDisplayRegisterReconfigurationCallback(displayReconfigurationCallback, nil) == .success
     }
 
     init(
@@ -182,6 +186,10 @@ final class VirtualDisplayController {
     /// the real state without continually fighting the user's scale choice.
     func refreshState() {
         guard !isTerminating, !isBusy, let target = active?.target else { return }
+        if readingMode {
+            refreshAfterRead = true
+            return
+        }
         observationGeneration += 1
         let generation = observationGeneration
         let id = target.id
@@ -194,8 +202,15 @@ final class VirtualDisplayController {
                 restorePhysicalDisplays()
                 return
             }
+            readingMode = true
             backend.readMode(target, fresh: false) { [weak self] mode in
-                guard let self, !self.isTerminating, self.observationGeneration == generation,
+                guard let self else { return }
+                self.readingMode = false
+                if self.refreshAfterRead {
+                    self.refreshAfterRead = false
+                    return self.refreshState()
+                }
+                guard !self.isTerminating, self.observationGeneration == generation,
                       self.observedMode != mode else { return }
                 self.observedMode = mode
                 self.stateDidChange?()
@@ -247,10 +262,13 @@ final class VirtualDisplayController {
 
     typealias Completion = (Result<Void, Error>) -> Void
 
-    func apply(_ preset: Preset, completion: @escaping Completion) {
+    func apply(_ preset: Preset, captureLayout: Bool = false, completion: @escaping Completion) {
         dispatchPrecondition(condition: .onQueue(.main))
         guard !isTerminating else { return completion(.failure(VirtualDisplayError.terminating)) }
         guard !isBusy else { return completion(.failure(VirtualDisplayError.busy)) }
+        if captureLayout, active == nil, !needsPhysicalRestore {
+            initialLayout = physical.layout()
+        }
         isBusy = true
 
         if let target = active?.target, target.preset == preset, backend.isOnline(target.id) {
@@ -350,9 +368,6 @@ final class VirtualDisplayController {
                     self.replaceDisplay(target.preset, retryAllowed: false, completion: completion)
                     return
                 }
-                if !retryAllowed && !exposedWrongMode && target.preset.id != Preset.customID {
-                    DisplayIdentity.remember(target.serial, for: target.preset, defaults: self.defaults)
-                }
                 self.finish(.success(()), completion)
             }
         }
@@ -415,13 +430,16 @@ final class VirtualDisplayController {
         guard !isBusy, !restoreRequests.isEmpty else { return }
         physicalState = .restoring
         isBusy = true
+        // During quit, set origins once after the virtual screen is gone.
+        let deferLayout = terminationFailure != nil && initialLayout.contains { $0.x == 0 && $0.y == 0 }
         configurationQueue.async { [self] in
-            let result = Result { try physical.restore() }
+            let result = Result { try physical.restore(deferLayout: deferLayout) }
             DispatchQueue.main.async { [self] in
                 let requests = restoreRequests
                 restoreRequests.removeAll()
                 switch result {
-                case .success: physicalState = .normal
+                case .success:
+                    physicalState = deferLayout && !isTerminating && physical.pending ? .recoveryNeeded : .normal
                 case .failure(let error):
                     physicalState = .recoveryNeeded
                     NSLog("ResSwitch: \(error.localizedDescription)")
@@ -457,7 +475,24 @@ final class VirtualDisplayController {
             self.active = nil
             self.observedMode = nil
             self.retire(screen)
-            self.finish(.success(()), completion)
+            DispatchQueue.main.async {
+                self.checkLayoutAfterRelease { result in self.finish(result, completion) }
+            }
+        }
+    }
+
+    /// Releasing the last virtual display may itself move the primary screen.
+    /// Wait for WindowServer to settle before comparing against the original
+    /// layout. The snapshot lives in memory for one virtual-display session.
+    private func checkLayoutAfterRelease(_ completion: @escaping Completion) {
+        let layout = initialLayout
+        guard !layout.isEmpty else { return completion(.success(())) }
+        configurationQueue.asyncAfter(deadline: .now() + physical.releaseDelay) { [self] in
+            let result = Result { try physical.finishAfterRelease(layout) }
+            DispatchQueue.main.async { [self] in
+                if case .success = result { initialLayout = [] }
+                completion(result)
+            }
         }
     }
 
@@ -478,12 +513,13 @@ final class VirtualDisplayController {
         isTerminating = true
         staleConfirmationWorkItem?.cancel()
         reconfigurationWorkItem?.cancel()
+        backend.cancelModeHelpers(queriesOnly: true)
 
         let deadline = DispatchTime.now() + max(0.5, timeout)
         terminationDeadline = deadline
         if needsPhysicalRestore {
             restorePhysicalDisplays { [weak self] result in
-                guard let self else { return }
+                guard let self, self.terminationDeadline == deadline else { return }
                 if case .failure(let error) = result {
                     self.cancelUnsafeTermination(error)
                 } else if self.isSoleOnlineDisplay && self.hasOnlineDisplay {
@@ -501,6 +537,7 @@ final class VirtualDisplayController {
         terminationCompletion = nil
         terminationFailure = nil
         terminationDeadline = nil
+        if physical.pending { physicalState = .recoveryNeeded }
         isTerminating = false
         failed(error)
     }
@@ -511,8 +548,9 @@ final class VirtualDisplayController {
 
         if isBusy {
             guard DispatchTime.now() < deadline else {
-                if needsPhysicalRestore, terminationFailure != nil {
-                    return cancelUnsafeTermination(PhysicalDisplayError.restoreFailed)
+                if terminationFailure != nil {
+                    let error: PhysicalDisplayError = needsPhysicalRestore ? .restoreFailed : .layoutFailed
+                    return cancelUnsafeTermination(error)
                 }
                 NSLog("ResSwitch: termination deadline reached while busy; forcing cleanup")
                 finishTermination()
@@ -539,9 +577,13 @@ final class VirtualDisplayController {
     }
 
     private func finishTermination() {
-        guard terminationCompletion != nil else { return }
+        guard terminationCompletion != nil, let deadline = terminationDeadline else { return }
 
         let pendingCount = pending.count
+        let canVerify = !isBusy && !needsPhysicalRestore && !initialLayout.isEmpty
+        if canVerify, DispatchTime.now() >= deadline, terminationFailure != nil {
+            return cancelUnsafeTermination(PhysicalDisplayError.layoutFailed)
+        }
         active = nil
         provisioning = nil
         observedMode = nil
@@ -549,6 +591,28 @@ final class VirtualDisplayController {
         isBusy = false
 
         NSLog("ResSwitch: termination cleanup released \(pendingCount) pending display(s)")
+        guard canVerify, DispatchTime.now() < deadline else { return completeTermination() }
+        checkLayoutAfterRelease { [weak self] result in
+            guard let self, self.terminationDeadline == deadline else { return }
+            if case .failure(let error) = result, self.terminationFailure != nil {
+                return self.cancelUnsafeTermination(error)
+            }
+            self.completeTermination()
+        }
+        DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
+            guard let self, self.terminationDeadline == deadline else { return }
+            if self.terminationFailure != nil { self.cancelUnsafeTermination(PhysicalDisplayError.layoutFailed) }
+            else { self.completeTermination() }
+        }
+    }
+
+    private func completeTermination() {
+        backend.cancelModeHelpers()
+        if observesReconfiguration {
+            CGDisplayRemoveReconfigurationCallback(displayReconfigurationCallback, nil)
+            observesReconfiguration = false
+        }
+        stateDidChange = nil
         let completion = terminationCompletion
         terminationCompletion = nil
         terminationFailure = nil
@@ -719,6 +783,7 @@ final class VirtualDisplayController {
     // MARK: - Reconfiguration
 
     fileprivate func scheduleReconfigurationCheck() {
+        guard !isTerminating else { return }
         reconfigurationWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             self?.refreshState()

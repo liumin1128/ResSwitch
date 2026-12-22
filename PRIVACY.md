@@ -25,7 +25,7 @@ ResSwitch 通过 macOS 的 CoreGraphics 接口在本机创建与管理虚拟显�
 
 ResSwitch 在本机的 `UserDefaults` 中保存自定义分辨率、上次成功应用的预设、虚拟屏标识的选择和少量界面偏好。主动关闭虚拟屏会清除用于下次启动的预设记录。登录自启由 macOS 管理，可在应用菜单或系统设置中关闭。
 
-使用「仅保留虚拟屏」时，应用会在本机应用支持目录临时记录待恢复的屏幕编号、随机生成的操作标识和可用的系统启动会话标识。恢复成功或确认系统已重启后清除。恢复快捷键使用系统快捷键注册接口，不记录输入内容。
+使用「仅保留虚拟屏」时，应用会在本机应用支持目录用同一份临时文件记录待恢复屏幕的编号、厂商和型号代码、桌面尺寸、排列坐标、随机生成的操作标识和可用的系统启动会话标识。恢复成功或确认系统已重启后清除。恢复快捷键使用系统快捷键注册接口，不记录输入内容。
 
 ### 管理员权限
 
@@ -64,7 +64,7 @@ Virtual displays are rendered by the system (WindowServer). ResSwitch does not t
 
 ResSwitch stores your custom resolutions, last successful preset, virtual display identity preferences and a few interface settings locally in macOS `UserDefaults`. Closing the virtual display clears the preset used for startup. macOS manages the optional login item. You can turn it off in the app menu or in System Settings.
 
-When you choose Virtual Display Only, ResSwitch saves the display numbers, a random recovery token and the current boot session ID (if available) in local Application Support. It clears this record after recovery or when it detects a reboot. The restore shortcut uses system hotkey registration and does not log keystrokes.
+When you choose Virtual Display Only, ResSwitch saves the display numbers, vendor and model codes, desktop sizes, positions, a random recovery token and the current boot session ID (if available) in local Application Support. It clears this record after recovery or when it detects a reboot. The restore shortcut uses system hotkey registration and does not log keystrokes.
 
 ### Administrator privileges
 

@@ -19,18 +19,17 @@ enum DisplayIdentity {
     static let vendorID: UInt32 = 0x5253 // "RS"
     static let productID: UInt32 = 0x0001
 
-    /// Upper bound on identities per preset; bounded growth is the whole point.
-    static let slotCount = 4
+    // Keep the original first two built-in serials. During replacement
+    // there is one live display and one candidate. Never grow on retry.
+    static let slotCount = 2
 
-    /// Everything that makes two presets different displays. Built-in presets
-    /// use their stable id; saved custom resolutions use `custom:<uuid>`; the
-    /// unnamed CLI custom preset is distinguished by size and scale.
     static func identityKey(for preset: Preset) -> String {
-        "\(preset.id)|\(preset.width)x\(preset.height)|\(preset.usesHiDPI ? "2x" : "1x")"
+        let scale = preset.usesHiDPI ? "2x" : "1x"
+        return preset.isCustom ? "custom|\(scale)" : "\(preset.id)|\(preset.width)x\(preset.height)|\(scale)"
     }
 
-    private static func pool(for preset: Preset) -> [UInt32] {
-        let base = fnv1a(identityKey(for: preset))
+    private static func pool(key: String) -> [UInt32] {
+        let base = fnv1a(key)
         return (0..<slotCount).map { slot in
             let mixed = base &+ UInt32(slot) &* 0x9E37_79B1
             // Avoid 0 and keep the value inside the serial range macOS accepts.
@@ -38,21 +37,30 @@ enum DisplayIdentity {
         }
     }
 
-    /// The first slot of saved 1× presets can still have a scaled or 4:3
-    /// mode saved by an earlier build. Start those on slot 1 once. All four
-    /// serials (including the old one) stay in the original bounded pool.
     static func serials(for preset: Preset, defaults: UserDefaults = .standard) -> [UInt32] {
-        let pool = pool(for: preset)
-        let initial = preset.isCustom && !preset.usesHiDPI ? 1 : 0
+        let pool = pool(key: identityKey(for: preset))
         let saved = defaults.object(forKey: "displaySlot.\(pool[0])") as? Int
-        let start = saved.flatMap { pool.indices.contains($0) ? $0 : nil } ?? initial
-        return Array(pool[start...] + pool[..<start])
+        return saved == 1 ? Array(pool.reversed()) : pool
     }
 
     static func remember(_ serial: UInt32, for preset: Preset, defaults: UserDefaults = .standard) {
-        let pool = pool(for: preset)
+        let pool = pool(key: identityKey(for: preset))
         guard let slot = pool.firstIndex(of: serial) else { return }
-        defaults.set(slot, forKey: "displaySlot.\(pool[0])")
+        let key = "displaySlot.\(pool[0])"
+        guard (defaults.object(forKey: key) as? Int ?? 0) != slot else { return }
+        if slot == 0 { defaults.removeObject(forKey: key) }
+        else { defaults.set(slot, forKey: key) }
+    }
+
+    /// Only discard obsolete numeric hints from older ResSwitch builds.
+    static func pruneObsoleteSlots(in defaults: UserDefaults) {
+        let keys = Preset.all.map(identityKey) + ["custom|1x", "custom|2x"]
+        let allowed = Set(keys.map { "displaySlot.\(pool(key: $0)[0])" })
+        let prefix = "displaySlot."
+        for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix(prefix) {
+            guard UInt32(key.dropFirst(prefix.count)) != nil, let slot = value as? Int else { continue }
+            if !allowed.contains(key) || slot != 1 { defaults.removeObject(forKey: key) }
+        }
     }
 
     private static func fnv1a(_ string: String) -> UInt32 {

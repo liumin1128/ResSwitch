@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        DisplayIdentity.pruneObsoleteSlots(in: .standard)
         controller.stateDidChange = { [weak self] in
             self?.refreshMenu()
         }
@@ -108,22 +109,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let timeout: TimeInterval = systemIsPoweringOff ? 3.0 : 8.0
             let cancel: (Error) -> Void = { [weak self] error in
                 guard let self else { return }
-                let alert = NSAlert()
-                alert.alertStyle = .critical
-                alert.messageText = error.localizedDescription
-                alert.informativeText = "Quitting may leave this Mac with no screen. Reconnect any unplugged displays and retry restoration."
-                alert.addButton(withTitle: "Keep ResSwitch Open")
-                alert.addButton(withTitle: "Quit Anyway")
-                NSApp.activate(ignoringOtherApps: true)
-                if alert.runModal() == .alertSecondButtonReturn {
-                    self.controller.prepareForTermination(timeout: timeout) {
-                        self.finishQuit(sender)
-                    }
-                    return
-                }
                 self.terminationPhase = .idle
                 self.soleDisplayWarningConfirmed = false
                 sender.reply(toApplicationShouldTerminate: false)
+                self.present(error: error)
             }
             controller.prepareForTermination(
                 timeout: timeout, onRestoreFailure: systemIsPoweringOff ? nil : cancel
@@ -136,6 +125,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func finishQuit(_ sender: NSApplication) {
         terminationPhase = .replied
+        restoreShortcut = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
     }
 

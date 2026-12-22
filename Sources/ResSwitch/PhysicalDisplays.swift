@@ -8,6 +8,7 @@ enum PhysicalDisplayError: LocalizedError, Equatable {
     case recoveryUnavailable
     case configurationFailed
     case restoreFailed
+    case layoutFailed
 
     var errorDescription: String? {
         switch self {
@@ -17,6 +18,7 @@ enum PhysicalDisplayError: LocalizedError, Equatable {
         case .recoveryUnavailable: return "Couldn’t prepare display recovery."
         case .configurationFailed: return "Couldn’t turn off all physical displays."
         case .restoreFailed: return "Some physical displays haven’t come back online."
+        case .layoutFailed: return "Couldn’t restore the original display arrangement."
         }
     }
 
@@ -25,8 +27,26 @@ enum PhysicalDisplayError: LocalizedError, Equatable {
         case .unsafeTarget: return "Use an extended, awake ResSwitch display and wait for its preset to be checked."
         case .noPhysicalDisplays: return "Virtual and wireless displays are left on."
         case .restoreFailed: return "Reconnect any unplugged displays and choose Restore Physical Displays again."
+        case .layoutFailed: return "Check the arrangement in System Settings > Displays, then try again."
         default: return "Physical displays can also be restored by reopening ResSwitch or restarting your Mac."
         }
+    }
+}
+
+/// Coordinates are in desktop points. Never apply an old arrangement to
+/// replacement hardware, a new resolution, or a mirror group.
+struct DisplayPlacement: Codable, Equatable {
+    let id: CGDirectDisplayID
+    let vendor: UInt32
+    let model: UInt32
+    let width: Int32
+    let height: Int32
+    let x: Int32
+    let y: Int32
+
+    func matchesScreen(_ other: Self) -> Bool {
+        id == other.id && vendor == other.vendor && model == other.model &&
+            width == other.width && height == other.height
     }
 }
 
@@ -72,6 +92,32 @@ class PhysicalDisplayBackend {
             CGDisplaySerialNumber(id) == target.serial
     }
 
+    func placement(_ id: CGDirectDisplayID) -> DisplayPlacement? {
+        guard CGDisplayIsActive(id) > 0, CGDisplayIsInMirrorSet(id) == 0 else { return nil }
+        let bounds = CGDisplayBounds(id)
+        guard !bounds.isEmpty, let x = Int32(exactly: bounds.minX), let y = Int32(exactly: bounds.minY),
+              let width = Int32(exactly: bounds.width), let height = Int32(exactly: bounds.height) else { return nil }
+        return DisplayPlacement(id: id, vendor: CGDisplayVendorNumber(id), model: CGDisplayModelNumber(id),
+                                width: width, height: height, x: x, y: y)
+    }
+
+    func arrange(_ layout: [DisplayPlacement]) throws {
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success, let config else {
+            throw PhysicalDisplayError.layoutFailed
+        }
+        for screen in layout {
+            guard isPhysical(screen.id), let current = placement(screen.id), current.matchesScreen(screen),
+                  CGConfigureDisplayOrigin(config, screen.id, screen.x, screen.y) == .success else {
+                CGCancelDisplayConfiguration(config)
+                throw PhysicalDisplayError.layoutFailed
+            }
+        }
+        guard CGCompleteDisplayConfiguration(config, .forSession) == .success else {
+            throw PhysicalDisplayError.layoutFailed
+        }
+    }
+
     /// A non-nil target means disable, with that virtual display as a guard.
     /// On restore a disconnected monitor mustn't prevent the others returning.
     func configure(_ ids: [CGDirectDisplayID], keeping target: DisplayTarget?) throws {
@@ -112,6 +158,7 @@ final class PhysicalDisplays {
         let token: UUID
         let ids: [CGDirectDisplayID]
         let boot: UUID?
+        let layout: [DisplayPlacement]? // absent in 1.0.23
     }
 
     // IDs can be reused across restarts. A .forSession transaction is no
@@ -143,8 +190,27 @@ final class PhysicalDisplays {
     }
 
     var supported: Bool { backend.supported }
+    var releaseDelay: TimeInterval { min(0.8, settleTime) }
     var pending: Bool { FileManager.default.fileExists(atPath: url.path) }
     var hasPhysicalDisplay: Bool { backend.onlineIDs().contains(where: backend.isPhysical) }
+
+    func layout() -> [DisplayPlacement] {
+        let ids = backend.onlineIDs().filter(backend.isPhysical).sorted()
+        let placements = ids.compactMap(backend.placement)
+        return placements.count == ids.count ? placements : []
+    }
+
+    /// Most of the time macOS has already restored the correct arrangement.
+    /// An empty/changed set is not evidence that a configuration write is safe.
+    func restoreLayout(_ saved: [DisplayPlacement]) throws {
+        guard saved.contains(where: { $0.x == 0 && $0.y == 0 }) else { return }
+        let current = layout()
+        guard saved != current, saved.count == current.count,
+              zip(saved, current).allSatisfy({ $0.matchesScreen($1) }) else { return }
+        try backend.arrange(saved)
+        Thread.sleep(forTimeInterval: min(0.5, settleTime))
+        guard layout() == saved else { throw PhysicalDisplayError.layoutFailed }
+    }
 
     func stillIsolated(_ target: DisplayTarget) -> Bool {
         pending && backend.usable(target) && !hasPhysicalDisplay
@@ -152,12 +218,14 @@ final class PhysicalDisplays {
 
     func disable(keeping target: DisplayTarget) throws {
         guard supported else { throw PhysicalDisplayError.unsupported }
-        guard !pending else { throw PhysicalDisplayError.restoreFailed }
+        guard currentRecord == nil, !pending else { throw PhysicalDisplayError.restoreFailed }
         let online = backend.onlineIDs()
         guard online.contains(target.id), backend.usable(target) else { throw PhysicalDisplayError.unsafeTarget }
         let ids = online.filter { $0 != target.id && backend.isPhysical($0) }
         guard !ids.isEmpty else { throw PhysicalDisplayError.noPhysicalDisplays }
-        let record = Record(token: UUID(), ids: ids, boot: Self.boot)
+        let positions = layout()
+        let record = Record(token: UUID(), ids: ids, boot: Self.boot,
+                            layout: positions.map(\.id) == ids.sorted() ? positions : nil)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(record).write(to: url, options: .atomic)
@@ -166,8 +234,10 @@ final class PhysicalDisplays {
         } catch {
             NSLog("ResSwitch: recovery setup failed: \(error)")
             if currentRecord != nil {
-                try? FileManager.default.removeItem(at: url)
+                try? removeRecord(record)
                 currentRecord = nil
+            } else {
+                removeEmptyDirectory()
             }
             throw PhysicalDisplayError.recoveryUnavailable
         }
@@ -183,7 +253,7 @@ final class PhysicalDisplays {
         }
     }
 
-    func restore(ifMatching token: UUID? = nil) throws {
+    func restore(ifMatching token: UUID? = nil, deferLayout: Bool = false) throws {
         // Keep an in-process copy too. The CLI may have removed the file or
         // the file may have become unreadable while the screens were off.
         let record: Record
@@ -191,14 +261,18 @@ final class PhysicalDisplays {
             record = currentRecord
         } else {
             guard pending else { return }
-            guard let data = try? Data(contentsOf: url),
-                  let saved = try? JSONDecoder().decode(Record.self, from: data),
+            guard let saved = readRecord(),
                   !saved.ids.isEmpty, !saved.ids.contains(0) else { throw PhysicalDisplayError.restoreFailed }
             record = saved
         }
         guard token == nil || record.token == token else { return }
+        if currentRecord != nil, let saved = readRecord(), saved.token != record.token {
+            // This instance was restored from another process. A subsequent
+            // session now owns the marker and the screens.
+            return stopGuard()
+        }
         if let previousBoot = record.boot, let currentBoot = Self.boot, previousBoot != currentBoot {
-            try FileManager.default.removeItem(at: url)
+            try removeRecord(record)
             return stopGuard()
         }
         let online = Set(backend.onlineIDs())
@@ -211,10 +285,49 @@ final class PhysicalDisplays {
                 throw PhysicalDisplayError.restoreFailed
             }
             Thread.sleep(forTimeInterval: settleTime)
-            guard Set(record.ids).isSubset(of: backend.onlineIDs()) else { throw PhysicalDisplayError.restoreFailed }
         }
-        if pending { try FileManager.default.removeItem(at: url) }
+        try checkRestoredScreens(record)
+        // Keep the guard armed until the last post-release layout check.
+        if deferLayout, currentRecord != nil { return }
+        if let layout = record.layout { try restoreLayout(layout) }
+        try removeRecord(record)
         stopGuard()
+    }
+
+    func finishAfterRelease(_ original: [DisplayPlacement]) throws {
+        try restoreLayout(original)
+        if let record = currentRecord {
+            try checkRestoredScreens(record)
+            try removeRecord(record)
+            stopGuard()
+        }
+    }
+
+    private func checkRestoredScreens(_ record: Record) throws {
+        let online = Set(backend.onlineIDs())
+        guard record.ids.allSatisfy({ online.contains($0) && backend.isPhysical($0) }) else {
+            throw PhysicalDisplayError.restoreFailed
+        }
+    }
+
+    private func readRecord() -> Record? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(Record.self, from: data)
+    }
+
+    private func removeRecord(_ record: Record) throws {
+        guard pending else { return }
+        if let owner = readRecord(), owner.token != record.token { return }
+        try FileManager.default.removeItem(at: url)
+        removeEmptyDirectory()
+    }
+
+    private func removeEmptyDirectory() {
+        // rmdir is atomic and fails if the directory contains anything else.
+        let directory = url.deletingLastPathComponent()
+        if directory.lastPathComponent == "ResSwitch" {
+            _ = rmdir(directory.path)
+        }
     }
 
     private func stopGuard() {

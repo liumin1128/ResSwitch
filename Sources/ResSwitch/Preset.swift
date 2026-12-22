@@ -85,15 +85,9 @@ struct Preset: Identifiable, Hashable {
 
     var isCustom: Bool { customKey != nil || id == Self.customID }
 
-    var displayName: String {
-        if customKey != nil {
-            return "ResSwitch · \(name)"
-        }
-        if isCustom {
-            return "ResSwitch · Custom \(pixelLabel)"
-        }
-        return "ResSwitch · \(name)"
-    }
+    // macOS uses the descriptor name in ICC filenames. Renaming or
+    // resizing a saved item should not create a new system profile.
+    var displayName: String { isCustom ? "ResSwitch · Custom" : "ResSwitch · \(name)" }
 
     /// Most 1× panels start at their native mode at 110 PPI. When
     /// advertising HiDPI, keep half-size logical points above the activation

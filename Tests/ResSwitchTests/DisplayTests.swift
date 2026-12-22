@@ -45,6 +45,10 @@ final class TestBackend: DisplayBackend {
     var ignoreWrites = false
     var asleep = false
     var otherDisplays: () -> [CGDirectDisplayID] = { [] }
+    var delayedRead: ((@escaping (DisplayModeSize?) -> Void) -> Void)?
+    var cancellations: [Bool] = []
+
+    override func cancelModeHelpers(queriesOnly: Bool = false) { cancellations.append(queriesOnly) }
 
     override func create(_ descriptor: CGVirtualDisplayDescriptor) -> VirtualDisplayDevice? {
         let id = CGDirectDisplayID(serials.count + 1)
@@ -66,6 +70,7 @@ final class TestBackend: DisplayBackend {
     override func isAsleep(_ id: CGDirectDisplayID) -> Bool { asleep }
 
     override func readMode(_ target: DisplayTarget, fresh: Bool, completion: @escaping (DisplayModeSize?) -> Void) {
+        if let delayedRead { return delayedRead(completion) }
         if unavailableReads > 0 {
             unavailableReads -= 1
             completion(nil)
@@ -81,22 +86,35 @@ final class TestBackend: DisplayBackend {
     }
 }
 
+/// Removing a temporary defaults domain can still leave an empty plist in
+/// ~/Library/Preferences. The test store never forwards writes to cfprefsd.
+private final class MemoryDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+    override func object(forKey key: String) -> Any? { values[key] }
+    override func data(forKey key: String) -> Data? { values[key] as? Data }
+    override func set(_ value: Any?, forKey key: String) { values[key] = value }
+    override func set(_ value: Int, forKey key: String) { values[key] = value }
+    override func removeObject(forKey key: String) { values[key] = nil }
+    override func dictionaryRepresentation() -> [String: Any] { values }
+}
+
+private final class NoPhysicalOutputs: PhysicalDisplayBackend {
+    override func onlineIDs() -> [UInt32] { [] }
+}
+
 @MainActor
 final class Fixture {
     let backend = TestBackend()
     let defaults: UserDefaults
     let controller: VirtualDisplayController
-    let suite = "ResSwitchTests.\(UUID().uuidString)"
     var session: DisplaySession { DisplaySession(controller: controller, defaults: defaults) }
 
-    init(physical: PhysicalDisplays = PhysicalDisplays()) {
-        defaults = UserDefaults(suiteName: suite)!
+    init(physical: PhysicalDisplays = PhysicalDisplays(backend: NoPhysicalOutputs())) {
+        defaults = MemoryDefaults()
         controller = VirtualDisplayController(
             backend: backend, defaults: defaults, physical: physical, minimumLifetime: 0.02, modeStabilityWindow: 0.01
         )
     }
-
-    deinit { defaults.removePersistentDomain(forName: suite) }
 
     func apply(_ preset: Preset) async throws {
         try await withCheckedThrowingContinuation { done in
@@ -115,7 +133,7 @@ final class Fixture {
     let f = Fixture()
     let pool = DisplayIdentity.serials(for: wide, defaults: f.defaults)
     f.backend.initialModes[1] = fourByThree
-    try await f.apply(wide)
+    try await f.selectFromMenu(wide)
     #expect(f.backend.writes == [1])
     #expect(f.backend.retired == [1])
     #expect(f.controller.displayID == 2)
@@ -124,7 +142,72 @@ final class Fixture {
     let reordered = DisplayIdentity.serials(for: wide, defaults: f.defaults)
     #expect(reordered.first == pool[1])
     #expect(Set(reordered) == Set(pool))
-    #expect(Set(pool).count == 4)
+    #expect(Set(pool).count == 2)
+}
+
+@Test func identitiesRemainBoundedAcrossCustomEditsAndSelfTests() throws {
+    let defaults = MemoryDefaults()
+    var serials = Set(Preset.all.flatMap { DisplayIdentity.serials(for: $0, defaults: defaults) })
+    #expect(serials.count == 10)
+    for index in 0..<1000 {
+        let item = CustomResolutionDefinition(id: "id-\(index)", name: "Size \(index)",
+                                              width: 2400 + 2 * index, height: 1800, hiDPI: index.isMultiple(of: 2))
+        let saved = try #require(Preset.custom(definition: item))
+        let cli = try #require(Preset.custom(width: item.width, height: item.height, hiDPI: item.hiDPI))
+        let pool = DisplayIdentity.serials(for: saved, defaults: defaults)
+        #expect(pool == DisplayIdentity.serials(for: cli, defaults: defaults))
+        #expect(saved.displayName == "ResSwitch · Custom")
+        #expect(saved.menuTitle.contains(item.name))
+        serials.formUnion(pool)
+        DisplayIdentity.remember(pool[1], for: saved, defaults: defaults)
+    }
+    #expect(serials.count == 14)
+    #expect(!serials.contains(0))
+    #expect(defaults.dictionaryRepresentation().count <= 2)
+}
+
+@Test func cleanupOnlyRemovesObsoleteSlotHints() throws {
+    let defaults = MemoryDefaults()
+    let slots = DisplayIdentity.serials(for: .default, defaults: defaults)
+    DisplayIdentity.remember(slots[1], for: .default, defaults: defaults)
+    defaults.set(3, forKey: "displaySlot.12345")
+    defaults.set(1, forKey: "displaySlot.custom")
+    defaults.set(42, forKey: "customWidth")
+    DisplayIdentity.pruneObsoleteSlots(in: defaults)
+    #expect(defaults.object(forKey: "displaySlot.12345") == nil)
+    #expect(defaults.object(forKey: "displaySlot.custom") as? Int == 1)
+    #expect(defaults.object(forKey: "customWidth") as? Int == 42)
+    #expect(DisplayIdentity.serials(for: .default, defaults: defaults).first == slots[1])
+}
+
+@MainActor @Test func repeatedCustomEditsAndRefreshUseTwoDistinctLiveDevices() async throws {
+    let f = Fixture()
+    for width in [2550, 2560, 2560, 2560, 3100] {
+        let preset = try #require(Preset.custom(width: width, height: 1440, hiDPI: false))
+        try await f.apply(preset)
+        #expect(f.controller.verifiedPreset == preset)
+    }
+    #expect(Set(f.backend.serials).count == 2)
+    #expect(f.backend.retired == [1, 2, 3, 4])
+    #expect(f.defaults.dictionaryRepresentation().isEmpty)
+}
+
+@MainActor @Test func repeatedMenuOpensCoalesceAndQuitCancelsOutstandingQueries() async throws {
+    let f = Fixture()
+    try await f.apply(.default)
+    var reads: [(DisplayModeSize?) -> Void] = []
+    f.backend.delayedRead = { reads.append($0) }
+    for _ in 0..<100 { f.controller.refreshState() }
+    #expect(reads.count == 1)
+    reads[0](nil)
+    #expect(reads.count == 2)
+    await withCheckedContinuation { done in
+        f.controller.prepareForTermination { done.resume() }
+    }
+    reads[1](DisplayModeSize(Preset.default))
+    #expect(f.backend.cancellations == [true, false])
+    #expect(f.controller.displayID == nil)
+    #expect(f.controller.verifiedPreset == nil)
 }
 
 @MainActor @Test func wrongAspectAfterRetirementAndRepeatedFallbackAreBounded() async throws {
@@ -303,7 +386,7 @@ final class Fixture {
     #expect(f.controller.activePreset == nil)
 
     let next = Fixture()
-    let relaunched = DisplaySession(controller: next.controller, defaults: UserDefaults(suiteName: f.suite)!)
+    let relaunched = DisplaySession(controller: next.controller, defaults: f.defaults)
     let restored = try #require(relaunched.lastPreset)
     #expect(restored == fourK)
     next.backend.initialModes[1] = fourByThree

@@ -33,13 +33,17 @@ struct DisplaySession {
     }
 
     func apply(_ preset: Preset, completion: @escaping VirtualDisplayController.Completion) {
-        controller.apply(preset) { result in
-            if case .success = result { remember(preset) }
+        controller.apply(preset, captureLayout: true) { result in
+            if case .success = result, let target = controller.activeTarget {
+                DisplayIdentity.remember(target.serial, for: preset, defaults: defaults)
+                remember(preset)
+            }
             completion(result)
         }
     }
 
     private func remember(_ preset: Preset) {
+        guard lastPreset != preset else { return }
         let saved: Selection
         if let id = preset.customKey {
             saved = .custom(CustomResolutionDefinition(

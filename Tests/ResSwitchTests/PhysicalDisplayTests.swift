@@ -5,6 +5,15 @@ import Testing
 
 private let target = DisplayTarget(id: 1, serial: 42, preset: .default)
 
+private let originalPositions = [
+    DisplayPlacement(id: 10, vendor: 7, model: 1, width: 1920, height: 1080, x: 0, y: 0),
+    DisplayPlacement(id: 11, vendor: 8, model: 2, width: 3440, height: 1440, x: 1920, y: -100)
+]
+private let displaced = [
+    DisplayPlacement(id: 10, vendor: 7, model: 1, width: 1920, height: 1080, x: -1920, y: 100),
+    DisplayPlacement(id: 11, vendor: 8, model: 2, width: 3440, height: 1440, x: 0, y: 0)
+]
+
 /// 1 and 2 are ResSwitch devices, 3 belongs to another app, 10 and 11
 /// are physical. No test creates or reconfigures a real display.
 private final class FakeOutputs: PhysicalDisplayBackend {
@@ -16,11 +25,19 @@ private final class FakeOutputs: PhysicalDisplayBackend {
     var ignoreRestore: Set<UInt32> = []
     var afterDisable: (() throws -> Void)?
     var beforeDisable: (() -> Void)?
+    var positions: [DisplayPlacement] = []
+    var arrangements: [[DisplayPlacement]] = []
+    var ignoreLayout = false
 
     override var supported: Bool { available }
     override func onlineIDs() -> [UInt32] { online.sorted() }
     override func isPhysical(_ id: UInt32) -> Bool { id >= 10 }
     override func usable(_ target: DisplayTarget) -> Bool { usableTarget && online.contains(target.id) }
+    override func placement(_ id: UInt32) -> DisplayPlacement? { positions.first { $0.id == id } }
+    override func arrange(_ layout: [DisplayPlacement]) throws {
+        arrangements.append(layout)
+        if !ignoreLayout { positions = layout }
+    }
     override func configure(_ ids: [UInt32], keeping target: DisplayTarget?) throws {
         if let target {
             #expect(!ids.contains(target.id))
@@ -139,6 +156,66 @@ private final class Rig {
     #expect(rig.outputs.restored.isEmpty)
 }
 
+@Test func recoveredLayoutSurvivesRelaunchButNeverRearrangesDifferentHardware() throws {
+    let rig = Rig()
+    rig.outputs.positions = originalPositions
+    let manager = rig.manager()
+    try manager.disable(keeping: target)
+    rig.outputs.positions = displaced
+    try rig.manager().restore()
+    #expect(rig.outputs.arrangements == [originalPositions])
+    #expect(!manager.pending)
+    try manager.restoreLayout(originalPositions)
+    rig.outputs.positions = displaced
+    rig.outputs.positions[0] = DisplayPlacement(id: 10, vendor: 99, model: 3, width: 1920, height: 1080, x: -1920, y: 100)
+    try manager.restoreLayout(originalPositions)
+    rig.outputs.positions = [displaced[0]]
+    try manager.restoreLayout(originalPositions)
+    #expect(rig.outputs.arrangements.count == 1)
+}
+
+@Test func repeatedCyclesLeaveNoMarkerOrGuardPipeAndPreserveUnrelatedFiles() throws {
+    let rig = Rig()
+    let dir = rig.directory.appending(path: "ResSwitch")
+    let marker = dir.appending(path: "disabled-displays.json")
+    var pipe: Pipe?
+    let manager = PhysicalDisplays(backend: rig.outputs, url: marker, settleTime: 0) { _ in
+        let newPipe = Pipe()
+        pipe = newPipe
+        return newPipe
+    }
+    for _ in 0..<50 {
+        try manager.disable(keeping: target)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == [marker.lastPathComponent])
+        try manager.restore()
+        #expect(!FileManager.default.fileExists(atPath: dir.path))
+        let reader = try #require(pipe?.fileHandleForReading)
+        var event = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        #expect(poll(&event, 1, 100) == 1)
+        #expect(event.revents & Int16(POLLHUP) != 0)
+    }
+    try manager.disable(keeping: target)
+    let other = dir.appending(path: "unrelated")
+    try Data([1]).write(to: other)
+    try manager.restore()
+    #expect(try Data(contentsOf: other) == Data([1]))
+    #expect(!manager.pending)
+}
+
+@Test func oldControllerCannotClearANewerRecoveryRecord() throws {
+    let rig = Rig()
+    let first = rig.manager()
+    try first.disable(keeping: target)
+    try rig.manager().restore()
+    let second = rig.manager()
+    try second.disable(keeping: target)
+    try first.restore()
+    #expect(second.pending)
+    #expect(rig.outputs.online == [1, 3])
+    try second.restore()
+    #expect(!second.pending)
+}
+
 @MainActor private extension Fixture {
     func isolate() async throws {
         try await withCheckedThrowingContinuation { done in
@@ -200,6 +277,82 @@ private final class Rig {
         f.controller.prepareForTermination { done.resume() }
     }
     #expect(f.backend.retired == [1])
+    #expect(!rig.manager().pending)
+}
+
+@MainActor @Test func quitRestoresPowerThenChecksLayoutAfterVirtualRelease() async throws {
+    let rig = Rig()
+    rig.outputs.positions = originalPositions
+    let f = rig.menu()
+    try await f.selectFromMenu(.default)
+    try await f.isolate()
+    f.backend.onRetirement = { _ in
+        #expect(rig.outputs.online.isSuperset(of: [10, 11]))
+        #expect(rig.manager().pending)
+        rig.outputs.positions = displaced
+    }
+    try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+        f.controller.prepareForTermination(onRestoreFailure: { done.resume(throwing: $0) }) {
+            done.resume()
+        }
+    }
+    #expect(f.backend.retired == [1])
+    #expect(rig.outputs.positions == originalPositions)
+    #expect(rig.outputs.arrangements.count == 1)
+    #expect(!rig.manager().pending)
+}
+
+@MainActor @Test func ordinaryCloseDoesNotWriteAnUnchangedLayout() async throws {
+    let rig = Rig()
+    rig.outputs.positions = originalPositions
+    let f = rig.menu()
+    try await f.selectFromMenu(.default)
+    try await f.close()
+    #expect(rig.outputs.arrangements.isEmpty)
+    #expect(rig.outputs.disabled.isEmpty && rig.outputs.restored.isEmpty)
+    #expect(!rig.manager().pending)
+}
+
+@MainActor @Test func lostPhysicalDisplayDuringFinalReleasePreservesRecoveryRecord() async throws {
+    let rig = Rig()
+    rig.outputs.positions = originalPositions
+    let f = rig.menu()
+    try await f.selectFromMenu(.default)
+    try await f.isolate()
+    f.backend.onRetirement = { _ in rig.outputs.online.remove(11) }
+    let exited: Bool = await withCheckedContinuation { done in
+        f.controller.prepareForTermination(onRestoreFailure: { error in
+            #expect(error as? PhysicalDisplayError == .restoreFailed)
+            done.resume(returning: false)
+        }) { done.resume(returning: true) }
+    }
+    #expect(!exited)
+    #expect(rig.manager().pending)
+    try await f.restore()
+    #expect(rig.outputs.restored == [[10, 11], [11]])
+    #expect(!rig.manager().pending)
+}
+
+@MainActor @Test func unverifiedLayoutCancelsQuitAndCanBeRetried() async throws {
+    let rig = Rig()
+    rig.outputs.positions = originalPositions
+    let f = rig.menu()
+    try await f.selectFromMenu(.default)
+    try await f.isolate()
+    rig.outputs.ignoreLayout = true
+    rig.outputs.positions = displaced
+    let exited: Bool = await withCheckedContinuation { done in
+        f.controller.prepareForTermination(onRestoreFailure: { error in
+            #expect(error as? PhysicalDisplayError == .layoutFailed)
+            done.resume(returning: false)
+        }) { done.resume(returning: true) }
+    }
+    #expect(!exited)
+    #expect(!f.controller.isTerminating)
+    #expect(rig.manager().pending)
+    rig.outputs.ignoreLayout = false
+    try await f.restore()
+    #expect(rig.outputs.positions == originalPositions)
     #expect(!rig.manager().pending)
 }
 

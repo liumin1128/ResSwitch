@@ -20,6 +20,16 @@ struct DisplayTarget {
 /// Isolates the WindowServer operations so the switch can also be exercised
 /// without changing the only screen of a remotely controlled Mac.
 class DisplayBackend {
+    // These short-lived mode helpers are distinct from the crash guard.
+    // Keep ownership until termination so no helper writes after teardown.
+    private var helpers: [ObjectIdentifier: Process] = [:]
+
+    func cancelModeHelpers(queriesOnly: Bool = false) {
+        for process in helpers.values where process.isRunning {
+            if !queriesOnly || process.arguments?.first == "--query-mode" { process.terminate() }
+        }
+    }
+
     func create(_ descriptor: CGVirtualDisplayDescriptor) -> VirtualDisplayDevice? {
         CGVirtualDisplay(descriptor: descriptor)
     }
@@ -69,6 +79,7 @@ class DisplayBackend {
         }
         let preset = target.preset
         let helper = Process()
+        let identifier = ObjectIdentifier(helper)
         helper.executableURL = executable
         helper.arguments = [
             command, "\(target.id)", "\(preset.logicalWidth)", "\(preset.logicalHeight)",
@@ -85,14 +96,18 @@ class DisplayBackend {
             finished = true
             completion(status, value)
         }
-        helper.terminationHandler = { process in
+        helper.terminationHandler = { [weak self] process in
             // The helper writes at most one line of four integers.
             let data = output.fileHandleForReading.readDataToEndOfFile()
             let status = process.terminationReason == .exit ? process.terminationStatus : -1
-            DispatchQueue.main.async { finish(status, String(decoding: data, as: UTF8.self)) }
+            DispatchQueue.main.async {
+                self?.helpers[identifier] = nil
+                finish(status, String(decoding: data, as: UTF8.self))
+            }
         }
         do {
             try helper.run()
+            helpers[identifier] = helper
         } catch {
             NSLog("ResSwitch: could not launch mode helper: \(error.localizedDescription)")
             finish(-1, "")

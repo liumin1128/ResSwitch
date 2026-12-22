@@ -3,7 +3,7 @@ import Foundation
 
 private let arguments = CommandLine.arguments
 private let appVersion =
-    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.23"
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.24"
 
 if arguments.contains("--version") {
     print("ResSwitch \(appVersion)")

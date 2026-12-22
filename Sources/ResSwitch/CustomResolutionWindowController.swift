@@ -5,8 +5,8 @@ import AppKit
 /// Width/height are client pixels. The optional 2× checkbox keeps that pixel
 /// count but renders the desktop at half the point size, which is what makes a
 /// 2880×1800 remote client both crisp (1:1 pixels) and comfortable to use
-/// (1440×900 points). The name labels the entry in the Custom Resolutions menu
-/// and in the remote tool's display list.
+/// (1440×900 points). The saved name labels the Custom Resolutions menu
+/// entry. WindowServer sees one stable name for all custom resolutions.
 ///
 /// Validation and the hard bounds live in `CustomResolution`; this class only
 /// handles layout and user interaction. `run()` returns nil when cancelled.
