@@ -13,3 +13,6 @@ Resources/AppIcon.iconset/
 # App Store build staging + signed pkg + provisioning profile
 build/
 *.pkg
+
+# Local macOS diagnostic logs may contain private data
+/docs/diagnostics/

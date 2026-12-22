@@ -35,7 +35,7 @@ enum VirtualDisplayError: LocalizedError {
         case .busy:
             return "Wait for it to finish."
         case .createFailed, .applyFailed:
-            return "Quit and reopen ResSwitch. Restart the Mac if it still fails."
+            return "Keep a backup display connected before quitting ResSwitch or restarting the Mac."
         case .notOnline:
             return "Try again. Restart the Mac if it keeps failing."
         case .modeNotApplied:
@@ -48,315 +48,416 @@ enum VirtualDisplayError: LocalizedError {
     }
 }
 
-/// Owns exactly one virtual display at a time.
-///
-/// macOS virtual displays are created through the private CGVirtualDisplay API.
-/// Each display is created with a single mode; switching presets builds a new
-/// display, waits for it to become stable, then releases the old one. Releasing
-/// a display too soon after creation can wedge WindowServer's display
-/// configuration, so a small minimum lifetime is enforced.
+/// A replacement is prepared while the previous display is still usable.
+/// Only the active, provisioning and pending records retain display devices.
+/// Verification callbacks capture just DisplayTarget so they cannot defer
+/// teardown until after the post-retirement mode check.
 final class VirtualDisplayController {
     static let shared = VirtualDisplayController()
 
-    private(set) var activePreset: Preset?
-    private(set) var displayID: CGDirectDisplayID?
-    private(set) var isBusy = false {
-        didSet { stateDidChange?() }
+    private struct Screen {
+        let device: VirtualDisplayDevice
+        let target: DisplayTarget
+        let bornAt: TimeInterval
+        var id: CGDirectDisplayID { target.id }
     }
 
-    /// Set while `applicationShouldTerminate` is waiting for displays to settle.
-    /// New switching requests are rejected so the quit path cannot be raced by
-    /// a preset click, and the menu can show a distinct "quitting" state.
-    private(set) var isTerminating = false {
-        didSet { stateDidChange?() }
+    private let backend: DisplayBackend
+    private let physical: PhysicalDisplays
+    private let configurationQueue = DispatchQueue(label: "com.liumin.resswitch.physical")
+    private var restoreRequests: [Completion] = []
+    enum PhysicalState { case normal, disabling, virtualOnly, restoring, recoveryNeeded }
+    private(set) var physicalState: PhysicalState = .normal
+    var needsPhysicalRestore: Bool { physicalState != .normal }
+    var physicalDisplayBlocker: PhysicalDisplayError? {
+        guard physical.supported else { return .unsupported }
+        guard !isTerminating, !needsPhysicalRestore, verifiedPreset != nil else { return .unsafeTarget }
+        return physical.hasPhysicalDisplay ? nil : .noPhysicalDisplays
     }
+    private let defaults: UserDefaults
+    private let minimumLifetime: TimeInterval
+    private let modeStabilityWindow: TimeInterval
+    private let modeRecoveryTimeout: TimeInterval = 6
+    private let maxModeApplyAttempts = 3
 
-    /// Called on the main thread whenever the UI-visible state changes.
-    var stateDidChange: (() -> Void)?
-
-    private var display: CGVirtualDisplay?
-    /// The display being created by an in-flight switch, before it becomes the
-    /// active one. Needed so a quit during the 2.5 s settle window can still
-    /// detect that the new display is the only screen.
-    private var provisioningDisplayID: CGDirectDisplayID?
-    private var bornAt: Date?
-    private var pending: [(display: CGVirtualDisplay, bornAt: Date)] = []
+    private var active: Screen?
+    private var provisioning: Screen?
+    private var pending: [Screen] = []
     private var reconfigurationWorkItem: DispatchWorkItem?
     private var staleConfirmationWorkItem: DispatchWorkItem?
     private var terminationCompletion: (() -> Void)?
-    private let minimumLifetime: TimeInterval = 2.5
-    /// Removing the old display makes WindowServer re-evaluate the new one's
-    /// configuration, often replacing the just-verified native mode with its
-    /// "safe, default" scaled mode. Keep the switch busy until the target has
-    /// survived that reconfiguration.
-    private let postRetirementDelay: TimeInterval = 0.4
-    private let modeStabilityWindow: TimeInterval = 0.6
-    private let modeRecoveryTimeout: TimeInterval = 6.0
-    private let maxModeApplyAttempts = 3
+    private var terminationFailure: ((Error) -> Void)?
+    private var terminationDeadline: DispatchTime?
+    private var observationGeneration = 0
+    private var observedMode: DisplayModeSize?
+    private var wakeTarget: CGDirectDisplayID?
 
-    private init() {
+    var activePreset: Preset? { active?.target.preset }
+    var displayID: CGDirectDisplayID? { active?.id }
+    var activeTarget: DisplayTarget? { active?.target }
+
+    /// Owning a display does not imply the requested mode is still in effect.
+    var verifiedPreset: Preset? {
+        guard !isBusy, let preset = activePreset,
+              observedMode == DisplayModeSize(preset) else { return nil }
+        return preset
+    }
+
+    private(set) var isBusy = false {
+        didSet {
+            observationGeneration += 1
+            if isBusy {
+                staleConfirmationWorkItem?.cancel()
+                wakeTarget = nil
+            }
+            stateDidChange?()
+        }
+    }
+    private(set) var isTerminating = false {
+        didSet { stateDidChange?() }
+    }
+    var stateDidChange: (() -> Void)?
+
+    private convenience init() {
+        self.init(backend: DisplayBackend(), defaults: .standard)
         CGDisplayRegisterReconfigurationCallback(displayReconfigurationCallback, nil)
     }
 
-    deinit {
-        CGDisplayRemoveReconfigurationCallback(displayReconfigurationCallback, nil)
+    init(
+        backend: DisplayBackend,
+        defaults: UserDefaults,
+        physical: PhysicalDisplays = PhysicalDisplays(),
+        minimumLifetime: TimeInterval = 2.5,
+        modeStabilityWindow: TimeInterval = 0.8
+    ) {
+        self.backend = backend
+        self.defaults = defaults
+        self.physical = physical
+        self.minimumLifetime = minimumLifetime
+        self.modeStabilityWindow = modeStabilityWindow
     }
+
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     // MARK: - State
 
     var statusTitle: String {
         if isTerminating { return "Quitting…" }
-        if isBusy { return "Switching…" }
-        if let preset = activePreset {
-            let scale = preset.usesHiDPI ? " · HiDPI" : ""
-            if preset.isCustom {
-                return "On · \(preset.name) · \(preset.pixelLabel)\(scale)"
-            }
-            return "On · \(preset.pixelLabel)\(scale)"
+        switch physicalState {
+        case .disabling: return "Turning off physical displays…"
+        case .restoring: return "Restoring physical displays…"
+        case .recoveryNeeded: return "Physical displays · Retry restoration"
+        default: break
         }
-        return "No virtual display"
+        if isBusy { return "Switching…" }
+        guard let preset = activePreset else { return "No virtual display" }
+        guard let observedMode else { return "Resolution unverified · Select preset to retry" }
+        guard verifiedPreset != nil else {
+            return "Changed · \(observedMode) · Select preset to restore"
+        }
+        let scale = preset.usesHiDPI ? " · HiDPI" : ""
+        let name = preset.isCustom ? "\(preset.name) · " : ""
+        let status = physicalState == .virtualOnly ? "Virtual Only" : "On"
+        return "\(status) · \(name)\(preset.pixelLabel)\(scale)"
     }
 
-    /// True when every display that is currently online belongs to ResSwitch.
-    ///
-    /// Releasing our displays would then leave the Mac with no screen at all,
-    /// and a headless machine has no GUI left to recreate one. Close/quit
-    /// therefore require an explicit confirmation, and the stale-display check
-    /// must never retire the last display on its own. The active display, an
-    /// in-flight replacement, and retired displays still inside their minimum
-    /// lifetime are all considered, because any of them may be online. Returns
-    /// `true` when the online list cannot be read (empty), which is the
-    /// conservative choice: we would rather ask for confirmation than silently
-    /// remove the only screen.
+    private var ownedIDs: [CGDirectDisplayID] {
+        [active?.id, provisioning?.id].compactMap { $0 } + pending.map(\.id)
+    }
+
+    /// Treat an unreadable list conservatively. A retiring screen also
+    /// disappears on quit, so it cannot count as a backup.
     var isSoleOnlineDisplay: Bool {
-        var owned = [displayID, provisioningDisplayID].compactMap { $0 }
-        // Displays retired during a switch stay online until their minimum
-        // lifetime expires; they are still ours and quitting would drop them.
-        owned += pending.map { $0.display.displayID }
-        guard !owned.isEmpty else { return false }
-        return DisplayInfo.onlineIDs().allSatisfy { owned.contains($0) }
+        let owned = ownedIDs
+        return !owned.isEmpty && backend.onlineIDs().allSatisfy { owned.contains($0) }
     }
 
-    /// True when at least one display is online, so a confirmation dialog has
-    /// somewhere to appear. When false there is no screen left to protect and
-    /// no way to show an alert; a modal there would block termination forever.
     var hasOnlineDisplay: Bool {
-        if let id = displayID, CGDisplayIsOnline(id) != 0 { return true }
-        if let id = provisioningDisplayID, CGDisplayIsOnline(id) != 0 { return true }
-        if pending.contains(where: { CGDisplayIsOnline($0.display.displayID) != 0 }) { return true }
-        return !DisplayInfo.onlineIDs().isEmpty
+        ownedIDs.contains(where: backend.isOnline) || !backend.onlineIDs().isEmpty
     }
 
-    var canClose: Bool {
-        activePreset != nil && !isBusy && !isTerminating
-    }
+    var canClose: Bool { active != nil && !isBusy && !isTerminating }
 
-    /// Re-check that the display we think we own is still present. Called when
-    /// the menu opens and after macOS reconfigures displays.
+    /// Ordinary mode changes can come from the System Settings picker. Show
+    /// the real state without continually fighting the user's scale choice.
     func refreshState() {
-        guard !isTerminating else { return }
-        guard !isBusy, let id = displayID, activePreset != nil else { return }
-        // Deliberately do not overwrite the mode when macOS reconfigures a
-        // display. A reconfiguration can be an intentional choice from System
-        // Settings ("Looks like" sizes); silently changing it back would make
-        // the resolution picker appear broken. Only our own switch completion
-        // and an explicit click on the active preset re-assert the target mode.
-        guard !isDisplayOnline(id) else { return }
-
-        // Display reconfiguration can transiently omit a display. Confirm the
-        // loss before dropping the active state.
+        guard !isTerminating, !isBusy, let target = active?.target else { return }
+        observationGeneration += 1
+        let generation = observationGeneration
+        let id = target.id
         staleConfirmationWorkItem?.cancel()
+        if backend.isOnline(id) {
+            guard !backend.isAsleep(id) else { return }
+            if physicalState == .virtualOnly, !physical.stillIsolated(target) {
+                // Reconnecting a physical display is an escape route. Never
+                // silently blank a newly attached screen.
+                restorePhysicalDisplays()
+                return
+            }
+            backend.readMode(target, fresh: false) { [weak self] mode in
+                guard let self, !self.isTerminating, self.observationGeneration == generation,
+                      self.observedMode != mode else { return }
+                self.observedMode = mode
+                self.stateDidChange?()
+            }
+            return
+        }
+
+        // A topology change can transiently omit a display. Never retire the
+        // last screen or a replacement that reused the same numeric ID.
         let item = DispatchWorkItem { [weak self] in
-            guard let self,
-                  !self.isTerminating,
-                  !self.isBusy,
-                  self.displayID == id,
-                  let preset = self.activePreset,
-                  !self.isDisplayOnline(id) else {
+            guard let self, !self.isTerminating, self.observationGeneration == generation,
+                  let stale = self.active, !self.backend.isOnline(id) else { return }
+            self.observedMode = nil
+            if self.physicalState == .virtualOnly {
+                self.restorePhysicalDisplays()
                 return
             }
-
-            // Never destroy the only remaining screen. If the display is
-            // really gone there is nothing left to show anyway; keeping the
-            // object alive is recoverable, releasing it is not.
-            guard !self.isSoleOnlineDisplay else {
-                NSLog("ResSwitch: display #\(id) is offline but is the only online display; keeping it")
-                return
+            if !self.isSoleOnlineDisplay {
+                self.active = nil
+                self.retire(stale)
+                NSLog("ResSwitch: virtual display #\(id) disappeared")
             }
-
-            let stale = self.display
-            let staleBirth = self.bornAt
-            self.display = nil
-            self.displayID = nil
-            self.activePreset = nil
-            self.bornAt = nil
-            if let stale, let staleBirth {
-                self.retire(stale, bornAt: staleBirth)
-            }
-            NSLog("ResSwitch: virtual display #\(id) for \(preset.name) disappeared")
             self.stateDidChange?()
         }
         staleConfirmationWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: item)
     }
 
+    func screensWillSleep() {
+        // If the user had already selected a different mode, keep it.
+        staleConfirmationWorkItem?.cancel()
+        if verifiedPreset != nil { wakeTarget = displayID }
+    }
+
+    func screensDidWake() {
+        guard let id = wakeTarget else { return }
+        wakeTarget = nil
+        guard !isTerminating, !isBusy, let target = active?.target, target.id == id else { return }
+        // A wake is one bounded verification, independent of ordinary
+        // reconfiguration notifications from the helper itself.
+        restoreMode(target) { result in
+            if case .failure(let error) = result {
+                NSLog("ResSwitch: wake verification for #\(id) failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
     // MARK: - Public actions
 
-    func apply(
-        _ preset: Preset,
-        completion: @escaping (Result<Void, Error>) -> Void
-    ) {
+    typealias Completion = (Result<Void, Error>) -> Void
+
+    func apply(_ preset: Preset, completion: @escaping Completion) {
         dispatchPrecondition(condition: .onQueue(.main))
-
-        guard !isTerminating else {
-            completion(.failure(VirtualDisplayError.terminating))
-            return
-        }
-        guard !isBusy else {
-            completion(.failure(VirtualDisplayError.busy))
-            return
-        }
-
-        if activePreset == preset,
-           let id = displayID,
-           display != nil,
-           isDisplayOnline(id) {
-            guard !targetModeMatches(id, preset: preset) else {
-                completion(.success(()))
-                return
-            }
-
-            // The menu still marks this preset as active after WindowServer
-            // has silently downgraded the mode. Clicking it again must repair
-            // the display instead of returning success without doing anything.
-            NSLog(
-                "ResSwitch: active display #\(id) is at \(currentModeLabel(id)); " +
-                "restoring requested mode"
-            )
-            isBusy = true
-            ensureTargetMode(
-                id,
-                preset: preset,
-                initialDelay: 0.1,
-                timeout: modeRecoveryTimeout
-            ) { [weak self] restored in
-                guard let self else { return }
-                self.isBusy = false
-                if restored || self.isTerminating {
-                    completion(.success(()))
-                } else {
-                    completion(.failure(VirtualDisplayError.modeNotApplied))
-                }
-            }
-            return
-        }
-
+        guard !isTerminating else { return completion(.failure(VirtualDisplayError.terminating)) }
+        guard !isBusy else { return completion(.failure(VirtualDisplayError.busy)) }
         isBusy = true
 
-        let oldDisplay = display
-        let oldBirth = bornAt
-        let created: (display: CGVirtualDisplay, id: CGDirectDisplayID, bornAt: Date)
+        if let target = active?.target, target.preset == preset, backend.isOnline(target.id) {
+            backend.readMode(target, fresh: true) { [weak self] mode in
+                guard let self else { return }
+                guard !self.isTerminating else {
+                    return self.finish(.failure(VirtualDisplayError.terminating), completion)
+                }
+                if mode == DisplayModeSize(preset) {
+                    // The system mode may already be correct while a remote
+                    // encoder is still capturing the original, smaller frame.
+                    self.replaceDisplay(preset, retryAllowed: false, completion: completion)
+                } else {
+                    self.restoreMode(target, completion: completion)
+                }
+            }
+        } else {
+            replaceDisplay(preset, retryAllowed: true, completion: completion)
+        }
+    }
+
+    private func restoreMode(_ target: DisplayTarget, completion: @escaping Completion) {
+        if !isBusy { isBusy = true }
+        verify(target, timeout: modeRecoveryTimeout) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success: self.observedMode = DisplayModeSize(target.preset)
+            case .failure: self.observedMode = nil
+            }
+            self.finish(result.map { _ in () }, completion)
+        }
+    }
+
+    private func replaceDisplay(_ preset: Preset, retryAllowed: Bool, completion: @escaping Completion) {
+        let screen: Screen
         do {
-            created = try makeDisplay(preset)
+            screen = try makeDisplay(preset)
         } catch {
-            provisioningDisplayID = nil
-            isBusy = false
-            completion(.failure(error))
+            finish(.failure(error), completion)
             return
         }
-        provisioningDisplayID = created.id
+        provisioning = screen
+        // Check the first available mode immediately. The 2.5 s minimum
+        // lifetime constrains release, never when we can correct a bad mode.
+        verify(screen.target, readyAt: screen.bornAt + minimumLifetime, timeout: 12) {
+            [weak self] result in
+            guard let self, let candidate = self.provisioning else { return }
+            self.provisioning = nil
+            switch result {
+            case .failure(let error):
+                self.discardFailedScreen(candidate)
+                self.finish(.failure(error), completion)
 
-        settle(
-            created.id,
-            preset: preset,
-            bornAt: created.bornAt,
-            deadline: DispatchTime.now() + 12.0
-        ) { [weak self] result in
+            case .success(let corrected):
+                self.commit(candidate, corrected: corrected, retryAllowed: retryAllowed, completion: completion)
+            }
+        }
+    }
+
+    /// A headless Mac may lose its fallback screen the moment the first
+    /// virtual display registers. Keep the last usable screen on failure,
+    /// but never mark an unverified mode as applied.
+    private func discardFailedScreen(_ candidate: Screen) {
+        let anotherScreen = backend.onlineIDs().contains { id in
+            id != candidate.id && !pending.contains { $0.id == id }
+        }
+        guard !isTerminating, !anotherScreen, backend.isOnline(candidate.id),
+              active.map({ !backend.isOnline($0.id) }) ?? true else {
+            retire(candidate)
+            return
+        }
+        if let old = active { retire(old) }
+        active = candidate
+        observedMode = nil
+    }
+
+    private func commit(_ candidate: Screen, corrected: Bool, retryAllowed: Bool, completion: @escaping Completion) {
+        let oldID = active?.id
+        if let old = active { retire(old) }
+        active = candidate
+        observedMode = nil
+        let target = candidate.target
+        // Wait for the old ID to leave the online list. Releasing it can
+        // cause a second mode change when the new display becomes primary.
+        verify(target, retiring: oldID, timeout: modeRecoveryTimeout) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error):
-                self.provisioningDisplayID = nil
-                self.retire(created.display, bornAt: created.bornAt)
-                self.isBusy = false
-                completion(.failure(error))
-
-            case .success:
-                self.provisioningDisplayID = nil
-                self.display = created.display
-                self.displayID = created.id
-                self.activePreset = preset
-                self.bornAt = created.bornAt
-
-                if let oldDisplay {
-                    self.retire(oldDisplay, bornAt: oldBirth ?? Date.distantPast)
+                self.finish(.failure(error), completion)
+            case .success(let correctedAfterRelease):
+                self.observedMode = DisplayModeSize(target.preset)
+                let exposedWrongMode = correctedAfterRelease || corrected
+                if retryAllowed && exposedWrongMode {
+                    // UU can keep the initial stream geometry after a mode
+                    // correction. Hand it one new, already verified display.
+                    NSLog("ResSwitch: display #\(target.id) started scaled, refreshing remote capture once")
+                    self.replaceDisplay(target.preset, retryAllowed: false, completion: completion)
+                    return
                 }
+                if !retryAllowed && !exposedWrongMode && target.preset.id != Preset.customID {
+                    DisplayIdentity.remember(target.serial, for: target.preset, defaults: self.defaults)
+                }
+                self.finish(.success(()), completion)
+            }
+        }
+    }
 
-                // The mode was verified while the old display still existed.
-                // Retiring it can make WindowServer immediately rewrite the
-                // new display's mode to the scaled default, so confirm the
-                // target only after that reconfiguration has happened.
-                self.ensureTargetMode(
-                    created.id,
-                    preset: preset,
-                    initialDelay: oldDisplay == nil ? 0.1 : self.postRetirementDelay,
-                    timeout: self.modeRecoveryTimeout
-                ) { [weak self] restored in
-                    guard let self else { return }
-                    self.isBusy = false
-                    if restored || self.isTerminating {
-                        completion(.success(()))
-                    } else {
-                        completion(.failure(VirtualDisplayError.modeNotApplied))
+    private func finish(_ result: Result<Void, Error>, _ completion: Completion) {
+        isBusy = false
+        if case .failure = result, physicalState == .virtualOnly {
+            restorePhysicalDisplays()
+        }
+        restoreIfIdle()
+        completion(result)
+    }
+
+    // MARK: - Physical displays
+
+    func useVirtualDisplayOnly(completion: @escaping Completion) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard !isTerminating else { return completion(.failure(VirtualDisplayError.terminating)) }
+        guard !isBusy else { return completion(.failure(VirtualDisplayError.busy)) }
+        if let blocker = physicalDisplayBlocker { return completion(.failure(blocker)) }
+        guard let target = activeTarget else { return completion(.failure(PhysicalDisplayError.unsafeTarget)) }
+        physicalState = .disabling
+        isBusy = true
+        backend.readMode(target, fresh: true) { [self] mode in
+            guard !isTerminating, restoreRequests.isEmpty, mode == DisplayModeSize(target.preset) else {
+                physicalState = .normal
+                observedMode = mode
+                return finish(.failure(PhysicalDisplayError.unsafeTarget), completion)
+            }
+            configurationQueue.async { [self] in
+                let result = Result { try physical.disable(keeping: target) }
+                DispatchQueue.main.async { [self] in
+                    if case .failure = result {
+                        physicalState = physical.pending ? .recoveryNeeded : .normal
+                        return finish(result, completion)
                     }
+                    physicalState = .virtualOnly
+                    // Removing the primary display can change the frame size.
+                    // Recheck it before the user confirms the new desktop.
+                    if isTerminating || !restoreRequests.isEmpty {
+                        return finish(.success(()), completion)
+                    }
+                    restoreMode(target, completion: completion)
                 }
             }
         }
     }
 
-    func disable(
-        allowingSoleDisplay: Bool = false,
-        completion: @escaping (Result<Void, Error>) -> Void
-    ) {
+    /// Coalesce hotkey, close, and quit requests. A request during a switch
+    /// runs immediately after the current transaction, before any teardown.
+    func restorePhysicalDisplays(completion: @escaping Completion = { _ in }) {
         dispatchPrecondition(condition: .onQueue(.main))
+        guard needsPhysicalRestore || physical.pending else { return completion(.success(())) }
+        restoreRequests.append(completion)
+        restoreIfIdle()
+    }
 
-        guard !isTerminating else {
-            completion(.failure(VirtualDisplayError.terminating))
-            return
-        }
-        guard !isBusy else {
-            completion(.failure(VirtualDisplayError.busy))
-            return
-        }
-        guard let oldDisplay = display else {
-            provisioningDisplayID = nil
-            activePreset = nil
-            displayID = nil
-            completion(.success(()))
-            return
-        }
-        // Callers that destroy the last screen must opt in explicitly; the UI
-        // asks the user first. A race between the check and this call still
-        // fails closed instead of silently removing the only display. When no
-        // display is online at all there is nothing left to protect, so the
-        // release is allowed even without the explicit opt-in.
-        guard allowingSoleDisplay || !isSoleOnlineDisplay || !hasOnlineDisplay else {
-            completion(.failure(VirtualDisplayError.lastDisplay))
-            return
-        }
-
+    private func restoreIfIdle() {
+        guard !isBusy, !restoreRequests.isEmpty else { return }
+        physicalState = .restoring
         isBusy = true
-        let oldBirth = bornAt ?? Date()
-        let wait = remainingLifetime(for: oldBirth)
+        configurationQueue.async { [self] in
+            let result = Result { try physical.restore() }
+            DispatchQueue.main.async { [self] in
+                let requests = restoreRequests
+                restoreRequests.removeAll()
+                switch result {
+                case .success: physicalState = .normal
+                case .failure(let error):
+                    physicalState = .recoveryNeeded
+                    NSLog("ResSwitch: \(error.localizedDescription)")
+                }
+                isBusy = false
+                requests.forEach { $0(result) }
+                refreshState()
+            }
+        }
+    }
 
+    func disable(allowingSoleDisplay: Bool = false, completion: @escaping Completion) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard !isTerminating else { return completion(.failure(VirtualDisplayError.terminating)) }
+        guard !isBusy else { return completion(.failure(VirtualDisplayError.busy)) }
+        if needsPhysicalRestore {
+            return restorePhysicalDisplays { [self] result in
+                if case .failure = result { return completion(result) }
+                disable(allowingSoleDisplay: allowingSoleDisplay, completion: completion)
+            }
+        }
+        guard let screen = active else { return completion(.success(())) }
+        guard allowingSoleDisplay || !isSoleOnlineDisplay || !hasOnlineDisplay else {
+            return completion(.failure(VirtualDisplayError.lastDisplay))
+        }
+        isBusy = true
+        let wait = remainingLifetime(for: screen.bornAt)
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self else { return }
-            self.display = nil
-            self.displayID = nil
-            self.activePreset = nil
-            self.bornAt = nil
-            self.retire(oldDisplay, bornAt: oldBirth)
-            self.isBusy = false
-            completion(.success(()))
+            guard allowingSoleDisplay || !self.isSoleOnlineDisplay || !self.hasOnlineDisplay else {
+                return self.finish(.failure(VirtualDisplayError.lastDisplay), completion)
+            }
+            self.active = nil
+            self.observedMode = nil
+            self.retire(screen)
+            self.finish(.success(()), completion)
         }
     }
 
@@ -366,25 +467,53 @@ final class VirtualDisplayController {
     /// a wedged WindowServer must never prevent the app from quitting.
     func prepareForTermination(
         timeout: TimeInterval = 8.0,
+        onRestoreFailure: ((Error) -> Void)? = nil,
         completion: @escaping () -> Void
     ) {
         dispatchPrecondition(condition: .onQueue(.main))
 
         guard terminationCompletion == nil else { return }
         terminationCompletion = completion
+        terminationFailure = onRestoreFailure
         isTerminating = true
         staleConfirmationWorkItem?.cancel()
         reconfigurationWorkItem?.cancel()
 
         let deadline = DispatchTime.now() + max(0.5, timeout)
+        terminationDeadline = deadline
+        if needsPhysicalRestore {
+            restorePhysicalDisplays { [weak self] result in
+                guard let self else { return }
+                if case .failure(let error) = result {
+                    self.cancelUnsafeTermination(error)
+                } else if self.isSoleOnlineDisplay && self.hasOnlineDisplay {
+                    self.cancelUnsafeTermination(VirtualDisplayError.lastDisplay)
+                }
+            }
+        }
         waitForIdleBeforeTermination(deadline: deadline)
     }
 
+    /// Explicit quit can be cancelled. During logout the caller provides no
+    /// failure handler, so the deadline and crash-recovery guard still apply.
+    private func cancelUnsafeTermination(_ error: Error) {
+        guard let failed = terminationFailure else { return }
+        terminationCompletion = nil
+        terminationFailure = nil
+        terminationDeadline = nil
+        isTerminating = false
+        failed(error)
+    }
+
     private func waitForIdleBeforeTermination(deadline: DispatchTime) {
-        guard terminationCompletion != nil else { return }
+        // A cancelled quit may have already been retried with a new deadline.
+        guard terminationCompletion != nil, terminationDeadline == deadline else { return }
 
         if isBusy {
             guard DispatchTime.now() < deadline else {
+                if needsPhysicalRestore, terminationFailure != nil {
+                    return cancelUnsafeTermination(PhysicalDisplayError.restoreFailed)
+                }
                 NSLog("ResSwitch: termination deadline reached while busy; forcing cleanup")
                 finishTermination()
                 return
@@ -398,10 +527,10 @@ final class VirtualDisplayController {
         // Also wait for displays that were retired but are still inside their
         // minimum lifetime. Dropping those immediately on quit is exactly the
         // early-release hazard the minimum lifetime exists to prevent.
-        let births = [bornAt].compactMap { $0 } + pending.map { $0.bornAt }
-        let wait = min(3.0, births.map { remainingLifetime(for: $0) }.max() ?? 0)
+        let births = [active?.bornAt, provisioning?.bornAt].compactMap { $0 } + pending.map(\.bornAt)
+        let wait = births.map { remainingLifetime(for: $0) }.max() ?? 0
         if wait > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: min(deadline, .now() + wait)) { [weak self] in
                 self?.finishTermination()
             }
         } else {
@@ -413,38 +542,27 @@ final class VirtualDisplayController {
         guard terminationCompletion != nil else { return }
 
         let pendingCount = pending.count
-        display = nil
-        provisioningDisplayID = nil
-        displayID = nil
-        activePreset = nil
-        bornAt = nil
+        active = nil
+        provisioning = nil
+        observedMode = nil
         pending.removeAll()
         isBusy = false
 
         NSLog("ResSwitch: termination cleanup released \(pendingCount) pending display(s)")
         let completion = terminationCompletion
         terminationCompletion = nil
+        terminationFailure = nil
+        terminationDeadline = nil
         completion?()
     }
 
     // MARK: - Creation
 
-    private func makeDisplay(
-        _ preset: Preset
-    ) throws -> (CGVirtualDisplay, CGDirectDisplayID, Date) {
-        let hiDPI = preset.usesHiDPI
-        let logicalWidth = preset.logicalWidth
-        let logicalHeight = preset.logicalHeight
-        let birth = Date()
-
-        // Use a deterministic identity so macOS keeps reusing the same
-        // ColorSync profile file for this preset instead of writing a new
-        // `ResSwitch · ….icc` on every switch. A duplicate identity is rejected
-        // while the previous instance is still registered, so fall through to
-        // the next slot only in that (short, in-session) window.
-        var madeDisplay: CGVirtualDisplay?
+    private func makeDisplay(_ preset: Preset) throws -> Screen {
+        var device: VirtualDisplayDevice?
         var serialUsed: UInt32?
-        for serial in DisplayIdentity.serials(for: preset) {
+        let reserved = Set(pending.map { $0.target.serial } + [active?.target.serial].compactMap { $0 })
+        for serial in DisplayIdentity.serials(for: preset, defaults: defaults) where !reserved.contains(serial) {
             let descriptor = CGVirtualDisplayDescriptor()
             descriptor.name = preset.displayName
             descriptor.maxPixelsWide = UInt32(preset.width)
@@ -458,8 +576,8 @@ final class VirtualDisplayController {
             descriptor.greenPrimary = CGPoint(x: 0.2559, y: 0.6983)
             descriptor.bluePrimary = CGPoint(x: 0.1494, y: 0.0557)
 
-            if let display = CGVirtualDisplay(descriptor: descriptor) {
-                madeDisplay = display
+            if let display = backend.create(descriptor) {
+                device = display
                 serialUsed = serial
                 break
             }
@@ -470,340 +588,130 @@ final class VirtualDisplayController {
             )
         }
 
-        guard let display = madeDisplay, let serialUsed else {
+        guard let display = device, let serialUsed else {
             throw VirtualDisplayError.createFailed
         }
 
+        let birth = now
         let settings = CGVirtualDisplaySettings()
-        settings.hiDPI = hiDPI
+        settings.hiDPI = preset.advertisesHiDPI ? 1 : 0
         settings.modes = preset.modeSizes.map {
             CGVirtualDisplayMode(
-                width: UInt($0.width),
-                height: UInt($0.height),
+                width: UInt32($0.width),
+                height: UInt32($0.height),
                 refreshRate: 60
             )
         }
 
-        guard display.apply(settings) else {
+        let configured = display.apply(settings)
+        let target = DisplayTarget(id: display.displayID, serial: serialUsed, preset: preset)
+        let screen = Screen(device: display, target: target, bornAt: birth)
+        guard configured else {
             // The object may already be registered even though apply failed.
             // Keep it around for the minimum lifetime so teardown is safe.
-            pending.append((display, birth))
-            flushPending()
+            discardFailedScreen(screen)
             throw VirtualDisplayError.applyFailed
         }
 
-        NSLog(
-            "ResSwitch: created virtual display #\(display.displayID) " +
-            "\(preset.pixelLabel) logical=\(logicalWidth)×\(logicalHeight) " +
-            "modes=\(settings.modes.count) hiDPI=\(hiDPI) mode=\(preset.scaleMode.rawValue) " +
-            "identity=0x\(String(format: "%08x", serialUsed))"
-        )
-        return (display, display.displayID, birth)
+        NSLog("ResSwitch: created #\(target.id) \(DisplayModeSize(preset)) serial=\(serialUsed)")
+        return screen
     }
 
-    /// Wait until the new display is online and has stayed online for a
-    /// short settle window, then make sure it is really running the requested
-    /// mode, and only then let the caller commit the switch (which retires
-    /// the previous display).
-    ///
-    /// Two macOS 26/27 quirks are handled here:
-    /// - The system applies a "default configuration" right after creation and
-    ///   switches a 4K display to 1920×1080, no matter which mode was applied.
-    /// - A process that has already queried displays before creating a virtual
-    ///   display cannot read that display's mode list afterwards. So the mode
-    ///   is applied by a short-lived copy of this executable, which starts with
-    ///   a clean display connection.
-    private func settle(
-        _ id: CGDirectDisplayID,
-        preset: Preset,
-        bornAt: Date,
-        deadline: DispatchTime,
-        completion: @escaping (Result<Void, Error>) -> Void
-    ) {
-        let readyAt = bornAt.addingTimeInterval(minimumLifetime)
-        var onlineSince: Date?
-        var modeAttempts = 0
+    // MARK: - Mode verification
 
-        func fail(_ error: VirtualDisplayError) {
-            NSLog("ResSwitch: display #\(id) failed to settle: \(error.localizedDescription)")
-            completion(.failure(error))
-        }
-
-        func enforceMode() {
-            modeAttempts += 1
-            applyModeExternally(id, preset: preset) { applied in
-                if applied {
-                    completion(.success(()))
-                    return
-                }
-                if modeAttempts < 3, DispatchTime.now() < deadline {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: enforceMode)
-                } else {
-                    NSLog("ResSwitch: display #\(id) mode not applied (current \(self.currentModeLabel(id)))")
-                    fail(.modeNotApplied)
-                }
-            }
-        }
-
-        func waitForOnline() {
-            let now = Date()
-            if isDisplayOnline(id) {
-                if onlineSince == nil { onlineSince = now }
-                if now >= readyAt,
-                   let onlineSince,
-                   now.timeIntervalSince(onlineSince) >= 0.6 {
-                    enforceMode()
-                    return
-                }
-            } else {
-                onlineSince = nil
-            }
-
-            if DispatchTime.now() >= deadline {
-                NSLog("ResSwitch: display #\(id) never came online (current \(currentModeLabel(id)))")
-                fail(.notOnline)
-                return
-            }
-
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { waitForOnline() }
-        }
-
-        waitForOnline()
-    }
-
-    // MARK: - Mode recovery
-
-    private func targetModeMatches(_ id: CGDirectDisplayID, preset: Preset) -> Bool {
-        DisplayInfo.currentModeMatches(id, preset: preset)
-    }
-
-    /// Poll the real display mode until `preset`'s mode has stayed in place for
-    /// a full stability window. A matching helper exit is not enough: releasing
-    /// the old display can make WindowServer rewrite the mode immediately
-    /// afterwards.
-    private func ensureTargetMode(
-        _ id: CGDirectDisplayID,
-        preset: Preset,
-        initialDelay: TimeInterval,
+    /// Returns whether a wrong framebuffer size was seen, even if corrected.
+    /// A different logical size with the same pixel buffer needs a mode
+    /// change only (e.g. a 4K 1× preset that started at 4K HiDPI).
+    /// Only a confirmed mismatch may trigger a write. A failed read does
+    /// not justify changing the display or counting the sample as stable.
+    private func verify(
+        _ target: DisplayTarget,
+        readyAt: TimeInterval = 0,
+        retiring oldID: CGDirectDisplayID? = nil,
         timeout: TimeInterval,
-        completion: @escaping (Bool) -> Void
+        completion: @escaping (Result<Bool, Error>) -> Void
     ) {
-        let deadline = DispatchTime.now() + timeout
+        let deadline = now + timeout
+        let expected = DisplayModeSize(target.preset)
+        var stableSince: TimeInterval?
         var attempts = 0
-        var applying = false
-        var stableSince: Date?
-        var finished = false
+        var wrongPixels = false
+        var lastMode: DisplayModeSize?
+        var firstSample = true
 
-        func finish(_ ok: Bool) {
-            guard !finished else { return }
-            finished = true
-            completion(ok)
+        func available() -> Bool {
+            backend.isOnline(target.id) && !backend.isAsleep(target.id) &&
+                !(oldID.map(backend.isOnline) ?? false)
         }
 
-        func handleSample(_ matches: Bool) {
-            guard !finished else { return }
-            if matches {
-                let now = Date()
-                if stableSince == nil {
-                    stableSince = now
-                } else if now.timeIntervalSince(stableSince!) >= modeStabilityWindow {
-                    finish(true)
-                    return
-                }
-            } else {
-                stableSince = nil
-                if !applying, !isTerminating, attempts < maxModeApplyAttempts {
-                    attempts += 1
-                    applying = true
-                    applyModeExternally(id, preset: preset) { [weak self] applied in
-                        guard let self else { return }
-                        applying = false
-                        if !applied, !self.isTerminating {
-                            NSLog(
-                                "ResSwitch: mode restore attempt \(attempts) for display #\(id) failed " +
-                                "(current \(self.currentModeLabel(id)))"
-                            )
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { poll() }
-                    }
-                    return
-                }
-            }
-
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { poll() }
+        func next(_ delay: TimeInterval = 0.2) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { poll() }
         }
 
         func poll() {
-            guard !finished else { return }
-            if DispatchTime.now() >= deadline {
-                NSLog(
-                    "ResSwitch: display #\(id) did not stay at target mode " +
-                    "(current \(currentModeLabel(id)))"
-                )
-                finish(false)
-                return
+            guard !isTerminating else { return completion(.failure(VirtualDisplayError.terminating)) }
+            if now >= deadline {
+                NSLog("ResSwitch: #\(target.id) expected \(expected), last read \(lastMode?.description ?? "unavailable")")
+                let error: VirtualDisplayError = backend.isOnline(target.id) ? .modeNotApplied : .notOnline
+                return completion(.failure(error))
             }
-            guard isDisplayOnline(id) else {
+            guard available() else {
                 stableSince = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { poll() }
-                return
+                return next()
             }
-            guard CGDisplayIsAsleep(id) == 0 else {
-                // Don't wake (or fight) a display that is entering sleep. Its
-                // wake callback calls refreshState() and restarts this check.
+
+            let finalSample = now >= readyAt && stableSince.map { now - $0 >= modeStabilityWindow } == true
+            backend.readMode(target, fresh: firstSample || finalSample) { [self] mode in
+                firstSample = false
+                guard !isTerminating else { return completion(.failure(VirtualDisplayError.terminating)) }
+                guard now < deadline else { return poll() }
+                guard available(), let mode else {
+                    stableSince = nil
+                    return next()
+                }
+                lastMode = mode
+                if mode == expected {
+                    if finalSample { return completion(.success(wrongPixels)) }
+                    if stableSince == nil { stableSince = now }
+                    return next(readyAt - now > 1 ? 0.5 : 0.2)
+                }
+
                 stableSince = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { poll() }
-                return
+                guard attempts < maxModeApplyAttempts else {
+                    return completion(.failure(VirtualDisplayError.modeNotApplied))
+                }
+                if mode.pixelWidth != expected.pixelWidth || mode.pixelHeight != expected.pixelHeight {
+                    wrongPixels = true
+                }
+                attempts += 1
+                NSLog("ResSwitch: #\(target.id) observed \(mode), restoring \(expected) (\(attempts))")
+                backend.setMode(target) { applied in
+                    firstSample = true
+                    next(applied ? 0.15 : 0.5)
+                }
             }
-
-            // Read through a fresh helper when this process cannot see the
-            // newly created display's mode. Treating "unknown" as "wrong"
-            // would spawn a helper in a loop and time out the self-test; it
-            // would also miss real drift on systems where the main process can
-            // read the mode normally.
-            readCurrentModeMatches(id, preset: preset) { matches in
-                handleSample(matches)
-            }
         }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + initialDelay) { poll() }
-    }
-
-    private func readCurrentModeMatches(
-        _ id: CGDirectDisplayID,
-        preset: Preset,
-        completion: @escaping (Bool) -> Void
-    ) {
-        if DisplayInfo.currentMode(id) != nil {
-            completion(DisplayInfo.currentModeMatches(id, preset: preset))
-            return
-        }
-        queryModeExternally(id, preset: preset, completion: completion)
-    }
-
-    /// Ask a fresh process whether the display currently runs the target mode.
-    /// A process that created the display can receive nil from
-    /// CGDisplayCopyDisplayMode for that display on macOS 26/27.
-    private func queryModeExternally(
-        _ id: CGDirectDisplayID,
-        preset: Preset,
-        completion: @escaping (Bool) -> Void
-    ) {
-        guard let executable = Bundle.main.executableURL else {
-            completion(false)
-            return
-        }
-
-        let helper = Process()
-        helper.executableURL = executable
-        helper.arguments = [
-            "--query-mode",
-            "\(id)",
-            "\(preset.logicalWidth)",
-            "\(preset.logicalHeight)",
-            "\(preset.width)",
-            "\(preset.height)"
-        ]
-        helper.standardOutput = FileHandle.nullDevice
-        helper.standardError = FileHandle.nullDevice
-        helper.terminationHandler = { finished in
-            DispatchQueue.main.async { completion(finished.terminationStatus == 0) }
-        }
-
-        do {
-            try helper.run()
-        } catch {
-            completion(false)
-            return
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            if helper.isRunning { helper.terminate() }
-        }
-    }
-
-    /// Apply the preset's mode from a freshly started copy of this executable.
-    /// See the comment on `settle` for why this cannot be done in-process.
-    private func applyModeExternally(
-        _ id: CGDirectDisplayID,
-        preset: Preset,
-        completion: @escaping (Bool) -> Void
-    ) {
-        guard let executable = Bundle.main.executableURL else {
-            completion(false)
-            return
-        }
-
-        let helper = Process()
-        helper.executableURL = executable
-        helper.arguments = [
-            "--set-mode",
-            "\(id)",
-            "\(preset.logicalWidth)",
-            "\(preset.logicalHeight)",
-            "\(preset.width)",
-            "\(preset.height)"
-        ]
-        helper.standardOutput = FileHandle.nullDevice
-        helper.standardError = FileHandle.nullDevice
-        helper.terminationHandler = { finished in
-            let applied = finished.terminationStatus == 0
-            DispatchQueue.main.async { completion(applied) }
-        }
-
-        do {
-            try helper.run()
-        } catch {
-            NSLog("ResSwitch: could not launch mode helper: \(error.localizedDescription)")
-            completion(false)
-            return
-        }
-
-        // A wedged helper must not keep the switch pending forever.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
-            if helper.isRunning { helper.terminate() }
-        }
-    }
-
-    /// A virtual display can be online and usable while
-    /// CGDisplayCopyDisplayMode still returns nil for it (observed on macOS
-    /// 27 with a display created by the same non-GUI test process), so online
-    /// is checked through both APIs.
-    private func isDisplayOnline(_ id: CGDirectDisplayID) -> Bool {
-        CGDisplayIsOnline(id) != 0 || DisplayInfo.onlineIDs().contains(id)
-    }
-
-    private func currentModeLabel(_ id: CGDirectDisplayID) -> String {
-        if let mode = DisplayInfo.currentMode(id) {
-            return "\(mode.width)×\(mode.height)pt / \(mode.pixelWidth)×\(mode.pixelHeight)px"
-        }
-        return "unknown (online=\(CGDisplayIsOnline(id)), " +
-            "\(CGDisplayPixelsWide(id))×\(CGDisplayPixelsHigh(id))px)"
+        // Let ARC release the previous device and the WindowServer callback
+        // that initiated this operation return before reading the first mode.
+        DispatchQueue.main.async { poll() }
     }
 
     // MARK: - Lifetime helpers
 
-    /// Wall-clock based for now, but clamped to `minimumLifetime`: a backwards
-    /// system-clock step must never turn a 2.5 s settle window into hours of
-    /// "switching" state or a quit that never completes.
-    private func remainingLifetime(for birth: Date) -> TimeInterval {
-        let elapsed = Date().timeIntervalSince(birth)
-        return min(minimumLifetime, max(0, minimumLifetime - elapsed))
+    private func remainingLifetime(for birth: TimeInterval) -> TimeInterval {
+        max(0, birth + minimumLifetime - now)
     }
 
-    private func retire(_ display: CGVirtualDisplay, bornAt: Date) {
-        pending.append((display, bornAt))
+    private func retire(_ screen: Screen) {
+        pending.append(screen)
         flushPending()
     }
 
     private func flushPending() {
-        guard !pending.isEmpty else { return }
-        let now = Date()
-        pending.removeAll { now.timeIntervalSince($0.bornAt) >= minimumLifetime }
-
-        guard let next = pending.min(by: { $0.bornAt < $1.bornAt }) else { return }
-        let wait = max(0.1, remainingLifetime(for: next.bornAt) + 0.1)
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+        let cutoff = now - minimumLifetime
+        pending.removeAll { $0.bornAt <= cutoff }
+        guard let next = pending.map(\.bornAt).min() else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + remainingLifetime(for: next) + 0.1) { [weak self] in
             self?.flushPending()
         }
     }

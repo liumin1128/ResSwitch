@@ -2,12 +2,18 @@ import AppKit
 import Foundation
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let controller = VirtualDisplayController.shared
+    private let session = DisplaySession(controller: .shared, defaults: .standard)
+    private var controller: VirtualDisplayController { session.controller }
+    private let launchAtLogin = LaunchAtLogin()
+    private var restoreError: String?
     private var statusItem: NSStatusItem!
     private var statusMenuItem: NSMenuItem!
     private var presetItems: [String: NSMenuItem] = [:]
+    private var physicalMenuItem: NSMenuItem!
+    private var restoreShortcut: DisplayRestoreShortcut?
+    private var keepAlert: NSAlert?
     private var closeMenuItem: NSMenuItem!
-    private var cleanupItem: NSMenuItem!
+    private var loginMenuItem: NSMenuItem!
     private var quitItem: NSMenuItem!
     private var customResolutionsItem: NSMenuItem!
     private var customResolutionsMenu: NSMenu!
@@ -36,26 +42,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             name: NSWorkspace.willPowerOffNotification,
             object: nil
         )
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self, selector: #selector(screensWillSleep), name: name, object: nil
+            )
+        }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self, selector: #selector(screensDidWake), name: name, object: nil
+            )
+        }
         setupStatusItem()
         refreshMenu()
-
-        // Older builds left one ICC per switch behind. Surface it once in the
-        // log so a sluggish ColorSync is easy to trace back to ResSwitch.
-        let staleCount = DisplayProfileHygiene.isAvailable
-            ? DisplayProfileHygiene.staleProfileCount()
-            : 0
-        if staleCount > 0 {
-            NSLog(
-                "ResSwitch: %d legacy display profile(s) in %@ — " +
-                "use \"Clean Up Stale Display Data…\" to remove them",
-                staleCount,
-                DisplayProfileHygiene.profileDirectory.path
-            )
+        // Recovery must finish before creating another virtual display, even
+        // when there is no saved preset to reopen.
+        controller.restorePhysicalDisplays { [weak self] result in
+            guard let self, !self.controller.isTerminating else { return }
+            if case .success = result, let preset = self.session.lastPreset {
+                self.applyPreset(preset, restoring: true)
+            }
         }
     }
 
     deinit {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    @objc private func screensWillSleep(_ notification: Notification) {
+        controller.screensWillSleep()
+    }
+
+    @objc private func screensDidWake(_ notification: Notification) {
+        controller.screensDidWake()
     }
 
     @objc private func systemWillPowerOff(_ notification: Notification) {
@@ -76,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .idle:
             if !systemIsPoweringOff,
                !soleDisplayWarningConfirmed,
+               !controller.needsPhysicalRestore,
                controller.isSoleOnlineDisplay,
                controller.hasOnlineDisplay {
                 guard confirmSoleDisplayTermination() else {
@@ -87,15 +106,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             terminationPhase = .preparing
             // Logout/shutdown should not wait as long as an explicit quit.
             let timeout: TimeInterval = systemIsPoweringOff ? 3.0 : 8.0
-            controller.prepareForTermination(timeout: timeout) { [weak self] in
+            let cancel: (Error) -> Void = { [weak self] error in
                 guard let self else { return }
-                self.terminationPhase = .replied
-                DispatchQueue.main.async {
-                    sender.reply(toApplicationShouldTerminate: true)
+                let alert = NSAlert()
+                alert.alertStyle = .critical
+                alert.messageText = error.localizedDescription
+                alert.informativeText = "Quitting may leave this Mac with no screen. Reconnect any unplugged displays and retry restoration."
+                alert.addButton(withTitle: "Keep ResSwitch Open")
+                alert.addButton(withTitle: "Quit Anyway")
+                NSApp.activate(ignoringOtherApps: true)
+                if alert.runModal() == .alertSecondButtonReturn {
+                    self.controller.prepareForTermination(timeout: timeout) {
+                        self.finishQuit(sender)
+                    }
+                    return
                 }
+                self.terminationPhase = .idle
+                self.soleDisplayWarningConfirmed = false
+                sender.reply(toApplicationShouldTerminate: false)
+            }
+            controller.prepareForTermination(
+                timeout: timeout, onRestoreFailure: systemIsPoweringOff ? nil : cancel
+            ) { [weak self] in
+                self?.finishQuit(sender)
             }
             return .terminateLater
         }
+    }
+
+    private func finishQuit(_ sender: NSApplication) {
+        terminationPhase = .replied
+        DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
     }
 
     // MARK: - Status item
@@ -132,13 +173,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             item.target = self
             item.representedObject = preset.id
-            if preset.usesHiDPI {
-                item.toolTip =
-                    "HiDPI: looks like \(preset.logicalWidth)×\(preset.logicalHeight), " +
-                    "\(preset.pixelLabel) framebuffer"
-            } else {
-                item.toolTip = "1× point-perfect: \(preset.pixelLabel)"
-            }
             menu.addItem(item)
             presetItems[preset.id] = item
         }
@@ -156,32 +190,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        physicalMenuItem = NSMenuItem(
+            title: "Virtual Display Only…",
+            action: #selector(togglePhysicalDisplays),
+            keyEquivalent: ""
+        )
+        physicalMenuItem.target = self
+        physicalMenuItem.keyEquivalentModifierMask = [.control, .option, .command]
+        menu.addItem(physicalMenuItem)
+
         closeMenuItem = NSMenuItem(
             title: "Close Virtual Display",
             action: #selector(closeVirtualDisplay),
             keyEquivalent: ""
         )
         closeMenuItem.target = self
+        closeMenuItem.toolTip = "Close the display and leave it off the next time ResSwitch starts."
         menu.addItem(closeMenuItem)
 
         menu.addItem(.separator())
 
-        // App Store builds run sandboxed and cannot escalate for the ColorSync
-        // cleanup, so the entry is compiled out there.
-        if DisplayProfileHygiene.isAvailable {
-            cleanupItem = NSMenuItem(
-                title: "Clean Up Stale Display Data…",
-                action: #selector(cleanUpStaleDisplayData),
-                keyEquivalent: ""
-            )
-            cleanupItem.target = self
-            cleanupItem.toolTip =
-                "Move ResSwitch's leftover ColorSync profiles to the Desktop and rebuild the " +
-                "ColorSync device registry. Needs an administrator password."
-            menu.addItem(cleanupItem)
-        }
-
-        menu.addItem(.separator())
+        loginMenuItem = NSMenuItem(
+            title: "Launch at Login",
+            action: #selector(toggleLaunchAtLogin),
+            keyEquivalent: ""
+        )
+        loginMenuItem.target = self
+        launchAtLogin.refresh(loginMenuItem)
+        menu.addItem(loginMenuItem)
 
         quitItem = NSMenuItem(
             title: "Quit ResSwitch",
@@ -189,6 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keyEquivalent: "q"
         )
         quitItem.target = self
+        quitItem.toolTip = "Quit and remember the last working preset for the next launch."
         menu.addItem(quitItem)
 
         statusItem.menu = menu
@@ -201,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        launchAtLogin.refresh(loginMenuItem)
         controller.refreshState()
         refreshMenu()
     }
@@ -210,24 +248,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               quitItem != nil,
               customResolutionsItem != nil else { return }
 
-        let locked = controller.isBusy || controller.isTerminating
+        if controller.physicalState == .normal { restoreShortcut = nil }
+        if let keepAlert, NSApp.modalWindow === keepAlert.window,
+           controller.physicalState != .virtualOnly || controller.isTerminating {
+            NSApp.abortModal()
+        }
+        let locked = controller.isBusy || controller.isTerminating || keepAlert != nil
         setInfo(
             statusMenuItem,
-            controller.statusTitle,
+            restoreError ?? controller.statusTitle,
             font: .systemFont(ofSize: 12, weight: .semibold),
             color: .labelColor
         )
 
         for preset in Preset.all {
             guard let item = presetItems[preset.id] else { continue }
-            item.state = (controller.activePreset?.id == preset.id) ? .on : .off
+            item.state = controller.verifiedPreset == preset ? .on : .off
+            let description = preset.usesHiDPI
+                ? "HiDPI: looks like \(preset.logicalWidth)×\(preset.logicalHeight), \(preset.pixelLabel) framebuffer"
+                : "1× point-perfect: \(preset.pixelLabel)"
+            item.toolTip = item.state == .on
+                ? description + "\nSelect again to refresh remote capture by replacing the virtual display."
+                : description
             item.isEnabled = !locked
         }
 
         refreshCustomResolutionsMenu(locked: locked)
 
-        closeMenuItem.isEnabled = controller.canClose
-        refreshCleanupItem(locked: locked)
+        let restoring = controller.needsPhysicalRestore
+        physicalMenuItem.title = restoring ? "Restore Physical Displays" : "Virtual Display Only…"
+        physicalMenuItem.keyEquivalent = restoreShortcut?.key ?? ""
+        let blocker = controller.physicalDisplayBlocker
+        physicalMenuItem.isEnabled = !locked && (restoring || blocker == nil)
+        physicalMenuItem.toolTip = restoring
+            ? "Turn the physical displays back on without closing the virtual display."
+            : blocker?.errorDescription ?? "Turn off built-in and external displays for this session."
+        closeMenuItem.isEnabled = !locked && controller.canClose
 
         if let button = statusItem.button {
             button.appearsDisabled = locked
@@ -250,7 +306,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.target = self
             item.representedObject = definition.id
             item.isEnabled = !locked
-            item.state = (controller.activePreset?.customKey == definition.id) ? .on : .off
+            if let selected = controller.verifiedPreset, selected == Preset.custom(definition: definition) {
+                item.state = .on
+                item.toolTip = "Select again to refresh remote capture by replacing the virtual display."
+            }
             customResolutionsMenu.addItem(item)
         }
 
@@ -339,81 +398,91 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
     }
 
-    private func refreshCleanupItem(locked: Bool) {
-        guard cleanupItem != nil else { return }
-        let staleCount = DisplayProfileHygiene.staleProfileCount()
-        if staleCount > 0 {
-            cleanupItem.title = "Clean Up Stale Display Data… (\(staleCount))"
-        } else {
-            cleanupItem.title = "Clean Up Stale Display Data…"
-        }
-        // Moving the ICC file of the display that is currently in use would
-        // force ColorSync to rebuild it mid-session; ask the user to close the
-        // virtual display first instead.
-        let hasActiveDisplay = controller.activePreset != nil
-        cleanupItem.isEnabled = !locked && !hasActiveDisplay
-        cleanupItem.toolTip = hasActiveDisplay
-            ? "Close the virtual display first, then clean up."
-            : "Move ResSwitch's leftover ColorSync profiles to the Desktop and rebuild " +
-              "the ColorSync device registry. Needs an administrator password."
-    }
+    // MARK: - Actions
 
-    @objc private func cleanUpStaleDisplayData() {
-        guard !controller.isBusy, !controller.isTerminating else { return }
-        let count = DisplayProfileHygiene.staleProfileCount()
-        guard count > 0 else {
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            alert.messageText = "Nothing to clean up"
-            alert.informativeText =
-                "No ResSwitch profiles were found in /Library/ColorSync/Profiles/Displays."
-            alert.addButton(withTitle: "OK")
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
-            return
-        }
-
+    @objc private func togglePhysicalDisplays() {
+        if controller.needsPhysicalRestore { return restoreDisplays() }
+        guard controller.physicalDisplayBlocker == nil else { return }
+        let shortcut = DisplayRestoreShortcut { [weak self] in self?.restoreDisplays() }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Clean up \(count) stale display profile(s)?"
-        alert.informativeText = """
-        Older ResSwitch versions wrote one colour profile per switch. They will be moved to a \
-        dated folder on your Desktop, then the ColorSync device-registry cache is deleted and \
-        rebuilt from the displays that are connected right now.
-
-        This resets custom colour-profile assignments on every display to the system default, \
-        and asks for an administrator password.
-        """
+        alert.messageText = "Turn off all physical displays?"
+        let recovery = shortcut.map { "Press \($0.label) to restore the displays at any time." }
+            ?? "The restore shortcut is unavailable. Use Restore Physical Displays in the menu."
+        alert.informativeText = "Make sure you can see the ResSwitch display remotely. " +
+            "Confirm there within 15 seconds or your screens will turn back on.\n\n" + recovery
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Clean Up")
+        alert.addButton(withTitle: "Turn Off Displays")
         NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertSecondButtonReturn else { return }
-
-        DisplayProfileHygiene.cleanUp { [weak self] result in
-            guard let self else { return }
+        guard alert.runModal() == .alertSecondButtonReturn, controller.physicalDisplayBlocker == nil else { return }
+        restoreShortcut = shortcut
+        controller.useVirtualDisplayOnly { [weak self] result in
+            guard let self, !self.controller.isTerminating else { return }
             switch result {
-            case .success(let cleanup):
-                let done = NSAlert()
-                done.alertStyle = .informational
-                done.messageText = "Cleaned up \(cleanup.movedProfiles) profile(s)"
-                done.informativeText =
-                    "Backup: \(cleanup.backupURL.path)\n\n" +
-                    "ColorSync has been restarted. Open System Settings › Displays to verify."
-                done.addButton(withTitle: "OK")
-                NSApp.activate(ignoringOtherApps: true)
-                done.runModal()
+            case .success:
+                // Start the modal loop outside the main dispatch queue so
+                // hotkeys and reconfiguration callbacks can keep running.
+                RunLoop.main.perform { [weak self] in self?.confirmVirtualOnly(recovery) }
             case .failure(let error):
-                if let cleanupError = error as? DisplayProfileHygiene.CleanupError,
-                   case .cancelled = cleanupError {
-                    return
-                }
                 self.present(error: error)
             }
-            self.refreshMenu()
         }
     }
 
-    // MARK: - Actions
+    private func confirmVirtualOnly(_ recovery: String) {
+        guard controller.physicalState == .virtualOnly, !controller.isTerminating else { return }
+        guard let id = controller.displayID, let screen = NSScreen.screens.first(where: {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
+        }) else { return restoreDisplays() }
+        let alert = NSAlert()
+        alert.messageText = "Keep physical displays off?"
+        alert.informativeText = recovery
+        alert.addButton(withTitle: "Restore Displays")
+        alert.addButton(withTitle: "Keep Off")
+        keepAlert = alert
+        refreshMenu()
+        // Another virtual display (for example UU's own screen) may be main.
+        RunLoop.main.perform(inModes: [.modalPanel]) {
+            let frame = screen.visibleFrame
+            let size = alert.window.frame.size
+            alert.window.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2))
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + 15
+        let countdown = Timer(timeInterval: 0.25, repeats: true) { _ in
+            guard NSApp.modalWindow === alert.window else { return }
+            let seconds = Int(ceil(deadline - ProcessInfo.processInfo.systemUptime))
+            if seconds <= 0 {
+                NSApp.abortModal()
+            } else {
+                alert.messageText = "Restoring displays in \(seconds) s"
+            }
+        }
+        RunLoop.main.add(countdown, forMode: .modalPanel)
+        NSApp.activate(ignoringOtherApps: true)
+        let response = alert.runModal()
+        countdown.invalidate()
+        keepAlert = nil
+        refreshMenu()
+        if response != .alertSecondButtonReturn, controller.physicalState == .virtualOnly {
+            restoreDisplays()
+        }
+    }
+
+    private func restoreDisplays() {
+        guard controller.needsPhysicalRestore, !controller.isTerminating else { return }
+        controller.restorePhysicalDisplays { [weak self] result in
+            if case .failure(let error) = result { self?.present(error: error) }
+        }
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        defer { launchAtLogin.refresh(loginMenuItem) }
+        do {
+            try launchAtLogin.toggle()
+        } catch {
+            present(error: error)
+        }
+    }
 
     @objc private func selectPreset(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
@@ -421,9 +490,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        controller.apply(preset) { [weak self] result in
-            if case .failure(let error) = result {
-                self?.present(error: error)
+        applyPreset(preset)
+    }
+
+    private func applyPreset(_ preset: Preset, restoring: Bool = false) {
+        restoreError = nil
+        session.apply(preset) { [weak self] result in
+            guard let self, case .failure(let error) = result, !self.controller.isTerminating else { return }
+            if restoring {
+                // Avoid a modal alert or stealing focus during login.
+                NSLog("ResSwitch: could not restore \(preset.pixelLabel): \(error.localizedDescription)")
+                if self.controller.activePreset == nil {
+                    self.restoreError = "Couldn’t restore \(preset.pixelLabel) · Select a preset to retry"
+                    self.refreshMenu()
+                }
+            } else {
+                self.present(error: error)
             }
         }
     }
@@ -460,13 +542,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.alertStyle = .warning
         alert.messageText = "Remove “\(definition.name)”?"
         alert.informativeText =
-            "This removes the saved menu item. The current virtual display, if any, stays open."
+            "This preset won’t be restored on launch. The current virtual display, if any, stays open."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Remove")
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertSecondButtonReturn else { return }
 
-        CustomResolutionStore.remove(id: id)
+        session.removeCustomResolution(id: id)
         refreshMenu()
     }
 
@@ -518,11 +600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         UserDefaults.standard.set(definition.width, forKey: "customWidth")
         UserDefaults.standard.set(definition.height, forKey: "customHeight")
 
-        controller.apply(preset) { [weak self] result in
-            if case .failure(let error) = result {
-                self?.present(error: error)
-            }
-        }
+        applyPreset(preset)
     }
 
     /// Suggests a non-conflicting default name for the create dialog. The field
@@ -559,13 +637,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func requestClose(allowingSoleDisplay: Bool) {
-        if !allowingSoleDisplay, controller.isSoleOnlineDisplay, controller.hasOnlineDisplay {
+        if !allowingSoleDisplay, !controller.needsPhysicalRestore,
+           controller.isSoleOnlineDisplay, controller.hasOnlineDisplay {
             guard confirmSoleDisplay(action: "Close Anyway") else { return }
             requestClose(allowingSoleDisplay: true)
             return
         }
 
-        controller.disable(allowingSoleDisplay: allowingSoleDisplay) { [weak self] result in
+        session.close(allowingSoleDisplay: allowingSoleDisplay) { [weak self] result in
             guard let self else { return }
             if case .failure(let error) = result {
                 if let vdError = error as? VirtualDisplayError {
@@ -613,6 +692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func present(error: Error) {
+        guard !controller.isTerminating else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = error.localizedDescription

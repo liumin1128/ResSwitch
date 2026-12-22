@@ -22,8 +22,10 @@ let package = Package(
             dependencies: ["CGVirtualDisplayBridge"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("CoreGraphics")
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("ServiceManagement")
             ]
-        )
+        ),
+        .testTarget(name: "ResSwitchTests", dependencies: ["ResSwitch", "CGVirtualDisplayBridge"])
     ]
 )

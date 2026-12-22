@@ -12,16 +12,9 @@ import Foundation
 /// slow that System Settings › Displays hangs for tens of seconds (and
 /// `colorsync.useragent`/`colorsyncd` burn a full CPU core in the background).
 ///
-/// This type derives a deterministic serial per preset, so one preset always
-/// maps to one display identity and reuses one ICC file.
-///
-/// A single serial is not enough on its own: switching from preset A to B and
-/// back within a few seconds means A's previous instance is still registered
-/// when the new one is created, and `CGVirtualDisplayDescriptor` rejects a
-/// duplicate identity. A tiny ring of slots solves that without giving up
-/// stability: slot 0 is preferred (the common case reuses it forever), and
-/// higher slots are only used while a previous instance of the same preset is
-/// still alive. At most `slotCount` ICCs can exist per preset.
+/// WindowServer also restores the last saved mode for an identity, even
+/// when its new native mode is the default. Keep a fixed pool and remember
+/// which entry started cleanly. Never generate a random serial on retry.
 enum DisplayIdentity {
     static let vendorID: UInt32 = 0x5253 // "RS"
     static let productID: UInt32 = 0x0001
@@ -36,9 +29,7 @@ enum DisplayIdentity {
         "\(preset.id)|\(preset.width)x\(preset.height)|\(preset.usesHiDPI ? "2x" : "1x")"
     }
 
-    /// Candidate serials for a preset, most-preferred first. Deterministic
-    /// across launches, so the first candidate keeps mapping to the same ICC.
-    static func serials(for preset: Preset) -> [UInt32] {
+    private static func pool(for preset: Preset) -> [UInt32] {
         let base = fnv1a(identityKey(for: preset))
         return (0..<slotCount).map { slot in
             let mixed = base &+ UInt32(slot) &* 0x9E37_79B1
@@ -47,9 +38,21 @@ enum DisplayIdentity {
         }
     }
 
-    /// The serial that should normally be used for `preset`.
-    static func preferredSerial(for preset: Preset) -> UInt32 {
-        serials(for: preset)[0]
+    /// The first slot of saved 1× presets can still have a scaled or 4:3
+    /// mode saved by an earlier build. Start those on slot 1 once. All four
+    /// serials (including the old one) stay in the original bounded pool.
+    static func serials(for preset: Preset, defaults: UserDefaults = .standard) -> [UInt32] {
+        let pool = pool(for: preset)
+        let initial = preset.isCustom && !preset.usesHiDPI ? 1 : 0
+        let saved = defaults.object(forKey: "displaySlot.\(pool[0])") as? Int
+        let start = saved.flatMap { pool.indices.contains($0) ? $0 : nil } ?? initial
+        return Array(pool[start...] + pool[..<start])
+    }
+
+    static func remember(_ serial: UInt32, for preset: Preset, defaults: UserDefaults = .standard) {
+        let pool = pool(for: preset)
+        guard let slot = pool.firstIndex(of: serial) else { return }
+        defaults.set(slot, forKey: "displaySlot.\(pool[0])")
     }
 
     private static func fnv1a(_ string: String) -> UInt32 {

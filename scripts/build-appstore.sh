@@ -18,7 +18,6 @@ APP_NAME="ResSwitch"
 TEAM="5JJTMSTZVG"
 BUNDLE_ID="com.liumin.resswitch"
 KC="${KC:-/tmp/asc/signing.keychain-db}"
-KC_PASS="${KC_PASS:-syspeek}"
 APP_SIGN="3rd Party Mac Developer Application: min liu ($TEAM)"
 INSTALLER_SIGN="3rd Party Mac Developer Installer: min liu ($TEAM)"
 PROFILE="${PROFILE:-$ROOT/build/ResSwitch_Mac_App_Store.provisionprofile}"
@@ -64,7 +63,11 @@ cat > "$ENT" <<PLIST
 </plist>
 PLIST
 
-security unlock-keychain -p "$KC_PASS" "$KC"
+if [[ -n "${KC_PASS:-}" ]]; then
+    security unlock-keychain -p "$KC_PASS" "$KC"
+else
+    security unlock-keychain "$KC"
+fi
 
 echo "== Signing app"
 codesign --keychain "$KC" --force --options runtime \

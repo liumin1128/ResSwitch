@@ -29,14 +29,8 @@ enum CustomResolution {
     static let hiDPIMinimumWidth = minimumWidth * 2
     static let hiDPIMinimumHeight = minimumHeight * 2
 
-    /// Panel density used for point-perfect (1×) custom displays.
-    ///
-    /// At this non-Retina density macOS considers the requested native mode
-    /// the default and brings the display online at the right pixel size from
-    /// the start. The previous 163 PPI panel made macOS default to a half-size
-    /// scaled mode for a couple of seconds; remote tools (for example UURemote)
-    /// could bind their ScreenCaptureKit stream to that low resolution and keep
-    /// capturing it even after ResSwitch applied the native mode.
+    /// Non-Retina density encourages a native startup mode for ordinary
+    /// 1× displays. Large panels can also advertise full-resolution HiDPI.
     static let pointPerfectPixelsPerInch = 110.0
 
     /// Panel density used for custom HiDPI (2×) displays.

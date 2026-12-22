@@ -32,10 +32,10 @@
   | 签 `.app` | Mac App Distribution | `3rd Party Mac Developer Application: min liu (5JJTMSTZVG)` |
   | 签 `.pkg` | Mac Installer Distribution | `3rd Party Mac Developer Installer: min liu (5JJTMSTZVG)` |
 
-- 证书私钥放在独立钥匙串 `/tmp/asc/signing.keychain-db`（密码 `syspeek`），这样 `codesign` / `productsign` 不会弹授权框：
+- 证书私钥放在独立钥匙串 `/tmp/asc/signing.keychain-db`。本机运行时按提示解锁，自动构建可通过密钥管理工具注入 `KC_PASS`。
 
   ```bash
-  security unlock-keychain -p syspeek /tmp/asc/signing.keychain-db
+  security unlock-keychain /tmp/asc/signing.keychain-db
   security find-identity -v -p codesigning /tmp/asc/signing.keychain-db   # 应看到 2 valid identities
   ```
 

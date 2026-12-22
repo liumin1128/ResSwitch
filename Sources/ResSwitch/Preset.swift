@@ -32,8 +32,7 @@ struct Preset: Identifiable, Hashable {
     /// default mode. Point-perfect mode uses `pointPerfectPixelsPerInch` below.
     let hiDPIPixelsPerInch: Double
     /// Panel density used when this preset runs point-perfect (1×). Built-in
-    /// presets use a large 110 PPI panel; custom sizes use a higher density so
-    /// a possible half-size default mode still clears macOS's activation floor.
+    /// and custom presets normally declare non-Retina panels at 110 PPI.
     var pointPerfectPixelsPerInch: Double = 110
     /// Additional "looks like" sizes offered by the HiDPI virtual display, so
     /// the user can adjust the UI scale from System Settings like on a native
@@ -60,13 +59,20 @@ struct Preset: Identifiable, Hashable {
 
     var logicalHeight: Int { usesHiDPI ? height / 2 : height }
 
-    /// Sizes passed to the virtual display. The first entry is the preset's own
-    /// logical size and the one macOS selects by default. HiDPI presets may add
-    /// smaller "looks like" sizes for UI-scale adjustment.
+    /// On 4K-class 1× panels WindowServer can start with half as many
+    /// pixels in both directions. Advertising 2× also exposes a native 1×
+    /// mode on macOS. Start with the full pixel buffer and select the
+    /// requested logical size separately. Never round odd dimensions.
+    var advertisesHiDPI: Bool {
+        usesHiDPI || (width >= 3840 &&
+            CustomResolution.isValid(width: width, height: height, hiDPI: true))
+    }
+
     var modeSizes: [CGSize] {
-        let base = CGSize(width: logicalWidth, height: logicalHeight)
-        guard usesHiDPI else { return [base] }
-        return [base] + hiDPIExtraSizes
+        let base = advertisesHiDPI
+            ? CGSize(width: width / 2, height: height / 2)
+            : CGSize(width: width, height: height)
+        return [base] + (usesHiDPI ? hiDPIExtraSizes : [])
     }
 
     var pixelLabel: String { "\(width)×\(height)" }
@@ -89,28 +95,17 @@ struct Preset: Identifiable, Hashable {
         return "ResSwitch · \(name)"
     }
 
-    /// A virtual display must not be reported as a comically small monitor.
-    /// Point-perfect mode declares a non-Retina panel (110 PPI) so macOS makes
-    /// the requested native mode the default instead of a half-sized "looks
-    /// like" mode. This also prevents remote capture tools from latching onto
-    /// a low-resolution stream during display creation. HiDPI mode keeps the
-    /// preset's Retina density (163 PPI for custom sizes) so half-size startup
-    /// stays above the ~72 DPI activation floor. A minimum area of 200 cm²
-    /// avoids a macOS 26 online-detection quirk.
+    /// Most 1× panels start at their native mode at 110 PPI. When
+    /// advertising HiDPI, keep half-size logical points above the activation
+    /// floor. A minimum area of 200 cm² avoids a macOS 26 detection quirk.
     func sizeInMillimeters() -> CGSize {
-        let ppi = usesHiDPI ? hiDPIPixelsPerInch : pointPerfectPixelsPerInch
+        let ppi = advertisesHiDPI ? hiDPIPixelsPerInch : pointPerfectPixelsPerInch
         var w = Double(width) / ppi * 25.4
         var h = Double(height) / ppi * 25.4
 
-        // macOS 26/27 always picks 1920×1080 as the "default" mode of a
-        // 3840-pixel-wide 1x virtual display, whatever physical size we
-        // declare. If the panel is so wide that this auto-selected mode falls
-        // below macOS's 72 DPI activation floor, WindowServer never brings the
-        // display online at all (4K at 110 PPI is a 35" panel: 1920 px on it
-        // is 55 DPI, and the display stays inactive forever). Cap the declared
-        // width of 4K-class 1x panels; the requested mode is then applied
-        // explicitly after the display is online.
-        if !usesHiDPI, width >= 3840 {
+        // For large 1× sizes that cannot advertise an exact 2× mode,
+        // keep the scaled startup mode above the activation density floor.
+        if !advertisesHiDPI, width >= 3840 {
             let maxOneXPanelWidthMM = 600.0
             if w > maxOneXPanelWidthMM {
                 h *= maxOneXPanelWidthMM / w

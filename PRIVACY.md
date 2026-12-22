@@ -1,6 +1,6 @@
 # ResSwitch 隐私政策 · Privacy Policy
 
-最后更新：2026-12-10 · Last updated: 2026-12-10
+最后更新：2026-12-22 · Last updated: 2026-12-22
 
 ## 简体中文
 
@@ -23,15 +23,17 @@ ResSwitch 通过 macOS 的 CoreGraphics 接口在本机创建与管理虚拟显�
 
 ### 本地保存的内容
 
-ResSwitch 只在本机保存你创建的自定义分辨率（名称、像素宽高、是否 HiDPI）与少量界面偏好，存放在 macOS 的用户偏好存储（`UserDefaults`）中。卸载 App 即随之移除。
+ResSwitch 在本机的 `UserDefaults` 中保存自定义分辨率、上次成功应用的预设、虚拟屏标识的选择和少量界面偏好。主动关闭虚拟屏会清除用于下次启动的预设记录。登录自启由 macOS 管理，可在应用菜单或系统设置中关闭。
+
+使用「仅保留虚拟屏」时，应用会在本机应用支持目录临时记录待恢复的屏幕编号、随机生成的操作标识和可用的系统启动会话标识。恢复成功或确认系统已重启后清除。恢复快捷键使用系统快捷键注册接口，不记录输入内容。
 
 ### 管理员权限
 
-直发版提供一个可选的「清理 ColorSync 残留配置」维护功能，它会请求管理员密码来移动旧版本遗留的颜色配置文件。App Store 版本运行在 App Sandbox 中，不包含该功能，也不会请求任何管理员权限。
+从 1.0.21 起，直发版和 App Store 版均不请求管理员权限。
 
 ### App Store 版本说明
 
-App Store 版本运行在 App Sandbox 中，仅使用系统接口创建虚拟显示器，不读取其他 App 的数据。
+App Store 版本运行在 App Sandbox 中，使用系统接口管理显示器，不读取其他 App 的数据。
 
 ### 联系我们
 
@@ -60,15 +62,17 @@ Virtual displays are rendered by the system (WindowServer). ResSwitch does not t
 
 ### Data stored on your Mac
 
-ResSwitch stores only the custom resolutions you create (name, pixel size, HiDPI flag) and a few UI preferences in macOS `UserDefaults`. Removing the app removes them.
+ResSwitch stores your custom resolutions, last successful preset, virtual display identity preferences and a few interface settings locally in macOS `UserDefaults`. Closing the virtual display clears the preset used for startup. macOS manages the optional login item. You can turn it off in the app menu or in System Settings.
+
+When you choose Virtual Display Only, ResSwitch saves the display numbers, a random recovery token and the current boot session ID (if available) in local Application Support. It clears this record after recovery or when it detects a reboot. The restore shortcut uses system hotkey registration and does not log keystrokes.
 
 ### Administrator privileges
 
-The direct-download build offers an optional ColorSync cleanup action that asks for an administrator password. The App Store build runs in the App Sandbox, does not include that action, and never requests administrator privileges.
+Starting with version 1.0.21, neither the direct-download build nor the App Store build requests administrator privileges.
 
 ### App Store build
 
-The App Store build runs sandboxed and only uses system interfaces to create virtual displays. It does not read data from other apps.
+The App Store build runs sandboxed and uses system interfaces to manage displays. It does not read data from other apps.
 
 ### Contact
 

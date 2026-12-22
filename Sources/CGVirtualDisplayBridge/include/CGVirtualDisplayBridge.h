@@ -31,19 +31,19 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface CGVirtualDisplayMode : NSObject
 
-- (instancetype)initWithWidth:(NSUInteger)width
-                       height:(NSUInteger)height
+- (instancetype)initWithWidth:(uint32_t)width
+                       height:(uint32_t)height
                   refreshRate:(double)refreshRate;
 
-@property (nonatomic, readonly) NSUInteger width;
-@property (nonatomic, readonly) NSUInteger height;
+@property (nonatomic, readonly) uint32_t width;
+@property (nonatomic, readonly) uint32_t height;
 @property (nonatomic, readonly) double refreshRate;
 
 @end
 
 @interface CGVirtualDisplaySettings : NSObject
 
-@property (nonatomic) BOOL hiDPI;
+@property (nonatomic) uint32_t hiDPI;
 @property (nonatomic, copy) NSArray *modes;
 
 @end
