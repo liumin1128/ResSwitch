@@ -363,14 +363,15 @@ private final class Rig {
     try await f.isolate()
     #expect(f.controller.physicalState == .virtualOnly)
     #expect(f.controller.isSoleOnlineDisplay)
-    rig.outputs.online.insert(2)
     try await f.selectFromMenu(try #require(Preset.preset(id: "2k")))
+    #expect(f.controller.displayID == 1)
+    #expect(f.backend.retired.isEmpty)
     #expect(f.controller.physicalState == .virtualOnly)
     #expect(rig.outputs.restored.isEmpty)
     f.backend.onRetirement = { _ in #expect(rig.outputs.restored == [[10, 11]]) }
     try await f.close()
     #expect(f.controller.physicalState == .normal)
-    #expect(f.backend.retired == [1, 2])
+    #expect(f.backend.retired == [1])
     #expect(f.session.lastPreset == nil)
 }
 
@@ -402,18 +403,47 @@ private final class Rig {
     #expect(f.session.lastPreset == .default)
 }
 
-@MainActor @Test func emergencyRestoreDuringASwitchRunsOnceAndKeepsTheNewDisplay() async throws {
+@MainActor @Test func failedSwitchOnlyRestoresPhysicalOutputsIfRollbackIsUnconfirmed() async throws {
     let rig = Rig()
     let f = rig.menu()
     try await f.selectFromMenu(.default)
     try await f.isolate()
-    rig.outputs.online.insert(2)
+    let next = try #require(Preset.preset(id: "2k"))
+    let unavailable = try #require(Preset.custom(width: 3001, height: 1441, hiDPI: false))
+    await #expect(throws: VirtualDisplayError.modeUnavailable) { try await f.selectFromMenu(unavailable) }
+    #expect(f.controller.physicalState == .virtualOnly)
+    #expect(f.backend.writes.isEmpty)
+    f.backend.ignoreWrites = true
+    await #expect(throws: VirtualDisplayError.switchReverted) { try await f.selectFromMenu(next) }
+    #expect(f.backend.writes == [1])
+    #expect(f.controller.physicalState == .virtualOnly)
+    #expect(f.controller.verifiedPreset == .default)
+    #expect(rig.outputs.restored.isEmpty)
+    f.backend.ignoreWrites = false
+    let wrong = try #require(DisplayModeSize("1600 1200 1600 1200"))
+    f.backend.forcedWrites = [2: wrong, 3: wrong]
+    await #expect(throws: VirtualDisplayError.rollbackFailed) { try await f.selectFromMenu(next) }
+    for _ in 0..<50 where f.controller.needsPhysicalRestore {
+        try await Task.sleep(for: .milliseconds(30))
+    }
+    #expect(f.controller.physicalState == .normal)
+    #expect(f.backend.retired.isEmpty)
+    #expect(rig.outputs.restored == [[10, 11]])
+}
+
+@MainActor @Test func emergencyRestoreDuringASwitchRunsOnceAndKeepsTheDisplay() async throws {
+    let rig = Rig()
+    let f = rig.menu()
+    try await f.selectFromMenu(.default)
+    try await f.isolate()
     let next = try #require(Preset.preset(id: "2k"))
     f.controller.apply(next) { result in #expect(throws: Never.self) { try result.get() } }
     f.controller.restorePhysicalDisplays()
     try await f.restore()
     #expect(f.controller.physicalState == .normal)
     #expect(f.controller.verifiedPreset == next)
+    #expect(f.controller.displayID == 1)
+    #expect(f.backend.retired.isEmpty)
     #expect(rig.outputs.restored == [[10, 11]])
 }
 

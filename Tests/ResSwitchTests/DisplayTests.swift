@@ -22,13 +22,16 @@ private let half = DisplayModeSize("1720 674 1720 674")!
 private final class TestDisplay: VirtualDisplayDevice {
     let displayID: CGDirectDisplayID
     let onRelease: (CGDirectDisplayID) -> Void
+    let configure: (CGVirtualDisplaySettings) -> Bool
 
-    init(id: CGDirectDisplayID, onRelease: @escaping (CGDirectDisplayID) -> Void) {
+    init(id: CGDirectDisplayID, configure: @escaping (CGVirtualDisplaySettings) -> Bool,
+         onRelease: @escaping (CGDirectDisplayID) -> Void) {
         self.displayID = id
+        self.configure = configure
         self.onRelease = onRelease
     }
 
-    func apply(_ settings: CGVirtualDisplaySettings) -> Bool { true }
+    func apply(_ settings: CGVirtualDisplaySettings) -> Bool { configure(settings) }
 
     deinit { onRelease(displayID) }
 }
@@ -37,6 +40,12 @@ private final class TestDisplay: VirtualDisplayDevice {
 final class TestBackend: DisplayBackend {
     var modes: [CGDirectDisplayID: DisplayModeSize] = [:]
     var initialModes: [CGDirectDisplayID: DisplayModeSize] = [:]
+    var configured: [DisplayModeSize] = []
+    var capacities: [CGSize] = []
+    var available: [CGDirectDisplayID: [DisplayModeSize]] = [:]
+    var forcedWrites: [Int: DisplayModeSize] = [:]
+    var rejectProbe = false
+    var delayedProbe: ((@escaping (ModeProbe?) -> Void) -> Void)?
     var serials: [UInt32] = []
     var writes: [CGDirectDisplayID] = []
     var retired: [CGDirectDisplayID] = []
@@ -55,10 +64,28 @@ final class TestBackend: DisplayBackend {
         serials.append(descriptor.serialNum)
         let width = Int(descriptor.maxPixelsWide)
         let height = Int(descriptor.maxPixelsHigh)
-        modes[id] = initialModes[id] ?? DisplayModeSize(
-            width: width, height: height, pixelWidth: width, pixelHeight: height
-        )
-        return TestDisplay(id: id) { [weak self] id in
+        capacities.append(CGSize(width: width, height: height))
+        return TestDisplay(id: id, configure: { [weak self] settings in
+            guard let self, let list = settings.modes as? [CGVirtualDisplayMode] else { return false }
+            let scale = settings.hiDPI == 0 ? 1 : 2
+            let sizes = list.map {
+                DisplayModeSize(width: Int($0.width), height: Int($0.height),
+                                pixelWidth: Int($0.width) * scale, pixelHeight: Int($0.height) * scale)
+            }
+            guard let size = sizes.first, sizes.allSatisfy({
+                $0.pixelWidth <= width && $0.pixelHeight <= height
+            }) else { return false }
+            configured.append(size)
+            let unscaled = list.map {
+                DisplayModeSize(width: Int($0.width), height: Int($0.height),
+                                pixelWidth: Int($0.width), pixelHeight: Int($0.height))
+            }
+            let native = DisplayModeSize(width: size.pixelWidth, height: size.pixelHeight,
+                                         pixelWidth: size.pixelWidth, pixelHeight: size.pixelHeight)
+            available[id] = scale == 2 ? sizes + unscaled + [native] : sizes
+            modes[id] = initialModes.removeValue(forKey: id) ?? unscaled.first
+            return true
+        }) { [weak self] id in
             self?.retired.append(id)
             self?.modes[id] = nil
             self?.onRetirement?(id)
@@ -68,6 +95,14 @@ final class TestBackend: DisplayBackend {
     override func onlineIDs() -> [CGDirectDisplayID] { Array(modes.keys) + otherDisplays() }
     override func isOnline(_ id: CGDirectDisplayID) -> Bool { modes[id] != nil }
     override func isAsleep(_ id: CGDirectDisplayID) -> Bool { asleep }
+
+    override func probe(_ target: DisplayTarget, completion: @escaping (ModeProbe?) -> Void) {
+        if let delayedProbe { return delayedProbe(completion) }
+        guard !rejectProbe, !asleep, let mode = modes[target.id],
+              serials[Int(target.id) - 1] == target.serial else { return completion(nil) }
+        let supported = available[target.id]?.contains(DisplayModeSize(target.preset)) == true
+        completion(ModeProbe(current: mode, supportsRequested: supported))
+    }
 
     override func readMode(_ target: DisplayTarget, fresh: Bool, completion: @escaping (DisplayModeSize?) -> Void) {
         if let delayedRead { return delayedRead(completion) }
@@ -79,10 +114,15 @@ final class TestBackend: DisplayBackend {
         }
     }
 
-    override func setMode(_ target: DisplayTarget, completion: @escaping (Bool) -> Void) {
+    override func setMode(_ target: DisplayTarget, to mode: DisplayModeSize, completion: @escaping (Bool) -> Void) {
         writes.append(target.id)
-        if !ignoreWrites { modes[target.id] = DisplayModeSize(target.preset) }
-        completion(!ignoreWrites)
+        if let forced = forcedWrites[writes.count] {
+            modes[target.id] = forced
+            return completion(false)
+        }
+        guard !ignoreWrites, available[target.id]?.contains(mode) == true else { return completion(false) }
+        modes[target.id] = mode
+        completion(true)
     }
 }
 
@@ -109,32 +149,36 @@ final class Fixture {
     let controller: VirtualDisplayController
     var session: DisplaySession { DisplaySession(controller: controller, defaults: defaults) }
 
-    init(physical: PhysicalDisplays = PhysicalDisplays(backend: NoPhysicalOutputs())) {
+    init(physical: PhysicalDisplays = PhysicalDisplays(backend: NoPhysicalOutputs()), additional: [Preset] = []) {
         defaults = MemoryDefaults()
         controller = VirtualDisplayController(
-            backend: backend, defaults: defaults, physical: physical, minimumLifetime: 0.02, modeStabilityWindow: 0.01
+            backend: backend, defaults: defaults, physical: physical, minimumLifetime: 0.02,
+            modeStabilityWindow: 0.01, modeRecoveryTimeout: 1.2, additionalPresets: additional
         )
     }
 
-    func apply(_ preset: Preset) async throws {
+    func apply(_ preset: Preset, rebuild: Bool = false) async throws {
         try await withCheckedThrowingContinuation { done in
-            controller.apply(preset) { done.resume(with: $0) }
+            controller.apply(preset, rebuild: rebuild) { done.resume(with: $0) }
         }
     }
 
-    func selectFromMenu(_ preset: Preset) async throws {
+    func selectFromMenu(_ preset: Preset, rebuild: Bool = false) async throws {
         try await withCheckedThrowingContinuation { done in
-            session.apply(preset) { done.resume(with: $0) }
+            session.apply(preset, rebuild: rebuild) { done.resume(with: $0) }
         }
     }
 }
 
-@MainActor @Test func badFirstFrameReplacesCaptureAndRemembersCleanSlot() async throws {
+@MainActor @Test func badFirstFrameKeepsCaptureUntilExplicitRebuildAndRemembersNewSlot() async throws {
     let f = Fixture()
     let pool = DisplayIdentity.serials(for: wide, defaults: f.defaults)
     f.backend.initialModes[1] = fourByThree
     try await f.selectFromMenu(wide)
     #expect(f.backend.writes == [1])
+    #expect(f.backend.retired.isEmpty)
+    #expect(f.controller.displayID == 1)
+    try await f.selectFromMenu(wide, rebuild: true)
     #expect(f.backend.retired == [1])
     #expect(f.controller.displayID == 2)
     #expect(f.controller.verifiedPreset == wide)
@@ -156,7 +200,7 @@ final class Fixture {
         let cli = try #require(Preset.custom(width: item.width, height: item.height, hiDPI: item.hiDPI))
         let pool = DisplayIdentity.serials(for: saved, defaults: defaults)
         #expect(pool == DisplayIdentity.serials(for: cli, defaults: defaults))
-        #expect(saved.displayName == "ResSwitch · Custom")
+        #expect(saved.displayName == "ResSwitch")
         #expect(saved.menuTitle.contains(item.name))
         serials.formUnion(pool)
         DisplayIdentity.remember(pool[1], for: saved, defaults: defaults)
@@ -180,16 +224,199 @@ final class Fixture {
     #expect(DisplayIdentity.serials(for: .default, defaults: defaults).first == slots[1])
 }
 
-@MainActor @Test func repeatedCustomEditsAndRefreshUseTwoDistinctLiveDevices() async throws {
+@Test func initialDescriptorCanAlsoHostTheSmallestDesktop() throws {
+    let tall = try #require(Preset.custom(width: 1024, height: 4320, hiDPI: false))
+    let largest = try #require(Preset.custom(width: 7680, height: 4320, hiDPI: true))
+    for preset in Preset.all + [wide, tall, largest] {
+        #expect(preset.displayName == "ResSwitch")
+        let panel = preset.sizeInMillimeters()
+        #expect(panel.width * panel.height >= 20_000)
+        #expect(Double(CustomResolution.minimumWidth) * 25.4 / panel.width > 72)
+        #expect(Double(CustomResolution.minimumHeight) * 25.4 / panel.height > 72)
+    }
+}
+
+@Test func sharedModeCatalogBoundsAndDeduplicatesBothScales() throws {
+    let largest = try #require(Preset.custom(width: 7680, height: 4320, hiDPI: true))
+    let odd = try #require(Preset.custom(width: 3841, height: 1441, hiDPI: false))
+    let catalog = DisplayModeCatalog(selected: wide, saved: [wide, wide, largest, odd])
+    #expect(catalog.hiDPI)
+    #expect(catalog.sizes.first == CGSize(width: 1920, height: 1080))
+    #expect(catalog.panelSize.width * 9 == catalog.panelSize.height * 16)
+    for preset in Preset.all + [wide, largest] {
+        let logical = CGSize(width: preset.logicalWidth, height: preset.logicalHeight)
+        #expect(catalog.sizes.filter { $0 == logical }.count == 1)
+    }
+    #expect(catalog.sizes.allSatisfy { $0.width <= 3840 && $0.height <= 2160 })
+    let dedicated = DisplayModeCatalog(selected: odd, saved: [wide])
+    #expect(!dedicated.hiDPI)
+    #expect(dedicated.sizes == [CGSize(width: 3841, height: 1441)])
+}
+
+@MainActor @Test func ultrawideSwitchCommitsOnceWithoutPowerCyclingDisplay() async throws {
     let f = Fixture()
+    let ultrawide = try #require(Preset.preset(id: "3440"))
+    try await f.selectFromMenu(.default)
+    try await f.selectFromMenu(ultrawide)
+    for _ in 0..<5 { f.controller.refreshState() }
+    try await f.selectFromMenu(ultrawide)
+    #expect(f.backend.configured.count == 1)
+    #expect(f.backend.writes == [1])
+    #expect(f.backend.retired.isEmpty)
+    #expect(f.controller.verifiedPreset == ultrawide)
+    #expect(f.session.lastPreset == ultrawide)
+}
+
+@MainActor @Test func ultrawideStartsWithExactCapturePixelsAndSurvivesReturnFrom1080p() async throws {
+    let ultrawide = try #require(Preset.preset(id: "3440"))
+    let doubleWide = try #require(Preset.custom(width: 6880, height: 2880, hiDPI: true))
+    let catalog = DisplayModeCatalog(selected: ultrawide, saved: [doubleWide])
+    #expect(catalog.sizes.first == CGSize(width: 1720, height: 720))
+    #expect(!catalog.sizes.contains(CGSize(width: 3440, height: 1440)))
+    #expect(abs(catalog.panelSize.width / catalog.panelSize.height - 3440.0 / 1440) < 0.0001)
+    let f = Fixture(additional: [doubleWide])
+    f.backend.initialModes[1] = DisplayModeSize("1720 720 3440 1440")
+    try await f.selectFromMenu(ultrawide)
+    #expect(f.backend.configured.first == DisplayModeSize("1720 720 3440 1440"))
+    #expect(f.backend.modes[1] == DisplayModeSize("3440 1440 3440 1440"))
+    try await f.selectFromMenu(.default)
+    try await f.selectFromMenu(ultrawide)
+    #expect(f.controller.verifiedPreset == ultrawide)
+    #expect(f.backend.configured.count == 1)
+    #expect(f.backend.retired.isEmpty)
+    #expect(f.backend.writes == [1, 1, 1])
+    await #expect(throws: VirtualDisplayError.modeUnavailable) { try await f.selectFromMenu(doubleWide) }
+    #expect(f.controller.verifiedPreset == ultrawide)
+    try await f.selectFromMenu(doubleWide, rebuild: true)
+    #expect(f.controller.verifiedPreset == doubleWide)
+}
+
+@MainActor @Test func savedCustomModesAndRefreshKeepOneConfiguration() async throws {
+    let f = Fixture()
+    for width in [2550, 2560, 3100] {
+        CustomResolutionStore.add(CustomResolutionDefinition(
+            id: "test-\(width)", name: "Width \(width)", width: width, height: 1440, hiDPI: false
+        ), defaults: f.defaults)
+    }
+    try await f.apply(.default)
     for width in [2550, 2560, 2560, 2560, 3100] {
         let preset = try #require(Preset.custom(width: width, height: 1440, hiDPI: false))
         try await f.apply(preset)
         #expect(f.controller.verifiedPreset == preset)
     }
-    #expect(Set(f.backend.serials).count == 2)
-    #expect(f.backend.retired == [1, 2, 3, 4])
-    #expect(f.defaults.dictionaryRepresentation().isEmpty)
+    #expect(f.backend.serials.count == 1)
+    #expect(f.backend.retired.isEmpty)
+    #expect(f.backend.configured.count == 1)
+    #expect(f.backend.writes == [1, 1, 1])
+}
+
+@MainActor @Test func remoteAudioDisplaySurvivesGrowthScaleAndAspectChanges() async throws {
+    let retina = try #require(Preset.custom(width: 2880, height: 1800, hiDPI: true))
+    let small = try #require(Preset.custom(width: 1080, height: 900, hiDPI: false))
+    let largest = try #require(Preset.custom(width: 7680, height: 4320, hiDPI: true))
+    let sequence = Preset.all + [small, wide, retina, retina, .default, largest, .default]
+    let f = Fixture(additional: [small, wide, retina, largest])
+    try await f.selectFromMenu(.default)
+    let original = try #require(f.controller.activeTarget)
+    for preset in sequence {
+        try await f.selectFromMenu(preset)
+        #expect(f.controller.displayID == original.id)
+        #expect(f.controller.activeTarget?.serial == original.serial)
+        #expect(f.backend.modes == [original.id: DisplayModeSize(preset)])
+        #expect(f.controller.verifiedPreset == preset)
+        #expect(f.backend.retired.isEmpty)
+    }
+    #expect(f.backend.serials == [original.serial])
+    #expect(f.backend.configured.count == 1)
+    #expect(f.backend.capacities == [CGSize(width: 7680, height: 4320)])
+    #expect(f.session.lastPreset == Preset.default)
+}
+
+@MainActor @Test func unavailableModePreservesPreviousScaleWithoutTouchingDisplay() async throws {
+    let f = Fixture()
+    let fourK = try #require(Preset.preset(id: "4k"))
+    let alternate = try #require(Preset.custom(width: 3200, height: 1800, hiDPI: true))
+    f.backend.initialModes[1] = DisplayModeSize(fourK)
+    try await f.apply(fourK)
+    try await f.apply(alternate)
+    await #expect(throws: VirtualDisplayError.modeUnavailable) { try await f.apply(wide) }
+    #expect(f.backend.writes == [1])
+    #expect(f.backend.configured == [DisplayModeSize(fourK)])
+    #expect(f.backend.modes[1] == DisplayModeSize(alternate))
+    #expect(f.controller.verifiedPreset == alternate)
+    #expect(f.backend.retired.isEmpty)
+}
+
+@MainActor @Test func failedInPlaceChangeRestoresManualModeWithoutChangingLastSelection() async throws {
+    let f = Fixture(additional: [wide])
+    try await f.selectFromMenu(.default)
+    f.backend.modes[1] = fourByThree
+    f.backend.available[1]?.append(fourByThree)
+    f.backend.forcedWrites[1] = half
+    await #expect(throws: VirtualDisplayError.switchReverted) { try await f.selectFromMenu(wide) }
+    #expect(f.backend.writes == [1, 1])
+    #expect(f.backend.configured.count == 1)
+    #expect(f.backend.modes[1] == fourByThree)
+    #expect(f.controller.verifiedPreset == nil)
+    #expect(f.controller.statusTitle.contains("1600×1200"))
+    #expect(f.session.lastPreset == .default)
+    #expect(f.backend.retired.isEmpty)
+    #expect(!f.controller.isBusy)
+}
+
+@MainActor @Test func failedRollbackNeverDropsSoleDeviceOrClaimsSuccess() async throws {
+    let f = Fixture(additional: [wide])
+    try await f.selectFromMenu(.default)
+    f.backend.forcedWrites = [1: half, 2: half]
+    await #expect(throws: VirtualDisplayError.rollbackFailed) { try await f.selectFromMenu(wide) }
+    #expect(f.backend.writes == [1, 1])
+    #expect(f.backend.configured.count == 1)
+    #expect(f.controller.activePreset == .default)
+    #expect(f.session.lastPreset == .default)
+    #expect(f.controller.verifiedPreset == nil)
+    #expect(f.backend.serials.count == 1)
+    #expect(f.backend.retired.isEmpty)
+    #expect(f.controller.isSoleOnlineDisplay)
+    try await f.selectFromMenu(wide)
+    #expect(f.controller.displayID == 1)
+    #expect(f.controller.verifiedPreset == wide)
+}
+
+@MainActor @Test func unsafeOrReusedDisplayDoesNotGetReconfiguredOrReplaced() async throws {
+    let f = Fixture()
+    try await f.apply(.default)
+    f.backend.rejectProbe = true
+    await #expect(throws: VirtualDisplayError.notOnline) { try await f.apply(wide) }
+    f.backend.rejectProbe = false
+    f.backend.serials[0] += 1
+    await #expect(throws: VirtualDisplayError.notOnline) { try await f.apply(wide) }
+    #expect(f.backend.writes.isEmpty)
+    #expect(f.backend.configured.count == 1)
+    #expect(f.backend.retired.isEmpty)
+    #expect(f.controller.verifiedPreset == nil)
+    #expect(!f.controller.isBusy)
+}
+
+@MainActor @Test func quitDuringPreflightDoesNotReprogramTheDisplay() async throws {
+    let f = Fixture()
+    try await f.selectFromMenu(.default)
+    var resume: ((ModeProbe?) -> Void)?
+    f.backend.delayedProbe = { resume = $0 }
+    var callbacks = 0
+    f.session.apply(wide) { result in
+        callbacks += 1
+        #expect(throws: VirtualDisplayError.terminating) { try result.get() }
+    }
+    #expect(f.controller.isBusy)
+    await withCheckedContinuation { done in
+        f.controller.prepareForTermination { done.resume() }
+        resume?(ModeProbe(current: DisplayModeSize(Preset.default), supportsRequested: false))
+    }
+    #expect(callbacks == 1)
+    #expect(f.backend.configured.count == 1)
+    #expect(f.backend.writes.isEmpty)
+    #expect(f.backend.retired == [1])
+    #expect(f.session.lastPreset == .default)
 }
 
 @MainActor @Test func repeatedMenuOpensCoalesceAndQuitCancelsOutstandingQueries() async throws {
@@ -210,21 +437,23 @@ final class Fixture {
     #expect(f.controller.verifiedPreset == nil)
 }
 
-@MainActor @Test func wrongAspectAfterRetirementAndRepeatedFallbackAreBounded() async throws {
+@MainActor @Test func wrongAspectAfterExplicitRebuildCorrectsWithoutFurtherRetirements() async throws {
     let f = Fixture()
     try await f.apply(.default)
+    f.backend.initialModes[2] = DisplayModeSize(wide)
     f.backend.onRetirement = { [weak backend = f.backend] id in
         backend?.modes[id + 1] = id == 1 ? fourByThree : half
     }
-    try await f.apply(wide)
-    #expect(f.backend.writes == [2, 3])
-    #expect(f.backend.retired == [1, 2])
-    #expect(f.backend.modes == [3: DisplayModeSize(wide)])
+    try await f.apply(wide, rebuild: true)
+    #expect(f.backend.writes == [2])
+    #expect(f.backend.retired == [1])
+    #expect(f.backend.modes == [2: DisplayModeSize(wide)])
     #expect(f.controller.verifiedPreset == wide)
 }
 
 @MainActor @Test func manualModeSurvivesRefreshAndWakeThenClickRestoresInPlace() async throws {
     let f = Fixture()
+    f.backend.initialModes[1] = DisplayModeSize(wide)
     try await f.apply(wide)
     f.backend.modes[1] = half
     f.controller.refreshState()
@@ -238,15 +467,17 @@ final class Fixture {
     #expect(f.controller.displayID == 1)
     #expect(f.backend.writes == [1])
     #expect(f.controller.verifiedPreset == wide)
-    // Another click with the exact system mode must refresh a stuck stream.
+    // A second click must not release the display carrying the audio stream.
     try await f.apply(wide)
-    #expect(f.controller.displayID == 2)
-    #expect(f.backend.serials[0] != f.backend.serials[1])
-    #expect(f.backend.retired == [1])
+    #expect(f.controller.displayID == 1)
+    #expect(f.backend.writes == [1])
+    #expect(f.backend.configured.count == 1)
+    #expect(f.backend.retired.isEmpty)
 }
 
 @MainActor @Test func wakeRepairsOnlyPreviouslyVerifiedMode() async throws {
     let f = Fixture()
+    f.backend.initialModes[1] = DisplayModeSize(wide)
     try await f.apply(wide)
     f.controller.screensWillSleep()
     f.backend.asleep = true
@@ -263,6 +494,7 @@ final class Fixture {
 
 @MainActor @Test func unknownSamplesNeverTriggerWrites() async throws {
     let f = Fixture()
+    f.backend.initialModes[1] = DisplayModeSize(wide)
     f.backend.unavailableReads = 2
     try await f.apply(wide)
     #expect(f.backend.writes.isEmpty)
@@ -275,7 +507,7 @@ final class Fixture {
     try await f.apply(.default)
     f.backend.initialModes[2] = half
     f.backend.ignoreWrites = true
-    await #expect(throws: VirtualDisplayError.modeNotApplied) { try await f.apply(wide) }
+    await #expect(throws: VirtualDisplayError.modeNotApplied) { try await f.apply(wide, rebuild: true) }
     #expect(f.backend.writes == [2, 2, 2])
     #expect(f.backend.retired == [2])
     #expect(f.controller.displayID == 1)
@@ -307,9 +539,10 @@ final class Fixture {
 @MainActor @Test func postRetirementFailureCannotShowASuccessfulSwitch() async throws {
     let f = Fixture()
     try await f.apply(.default)
+    f.backend.initialModes[2] = DisplayModeSize(wide)
     f.backend.ignoreWrites = true
     f.backend.onRetirement = { [weak backend = f.backend] _ in backend?.modes[2] = fourByThree }
-    await #expect(throws: VirtualDisplayError.modeNotApplied) { try await f.apply(wide) }
+    await #expect(throws: VirtualDisplayError.modeNotApplied) { try await f.apply(wide, rebuild: true) }
     #expect(f.backend.retired == [1])
     #expect(f.controller.activePreset == wide)
     #expect(f.controller.verifiedPreset == nil)
@@ -370,13 +603,12 @@ final class Fixture {
 }
 
 @MainActor @Test func onlyVerifiedMenuSelectionsSurviveQuit() async throws {
-    let f = Fixture()
+    let f = Fixture(additional: [wide])
     f.defaults.set(3440, forKey: "customWidth")
     f.defaults.set(1348, forKey: "customHeight")
     #expect(f.session.lastPreset == nil)
     try await f.selectFromMenu(.default)
     let fourK = try #require(Preset.preset(id: "4k"))
-    f.backend.initialModes[2] = DisplayModeSize(fourK)
     try await f.selectFromMenu(fourK)
     // A CLI self-test also uses the controller but must leave the session alone.
     try await f.apply(wide)
@@ -394,7 +626,7 @@ final class Fixture {
         relaunched.apply(restored) { done.resume(with: $0) }
     }
     #expect(next.controller.verifiedPreset == fourK)
-    #expect(next.backend.writes == [1, 2])
+    #expect(next.backend.writes == [1])
 }
 
 @MainActor @Test func onlySuccessfulExplicitCloseForgetsThePreset() async throws {
@@ -427,12 +659,15 @@ final class Fixture {
     definition.hiDPI = false
     CustomResolutionStore.update(definition, defaults: f.defaults)
     let edited = try #require(Preset.custom(definition: definition))
-    f.backend.ignoreWrites = true
-    f.backend.initialModes[2] = fourByThree
-    await #expect(throws: VirtualDisplayError.modeNotApplied) { try await f.selectFromMenu(edited) }
+    await #expect(throws: VirtualDisplayError.modeUnavailable) { try await f.selectFromMenu(edited) }
+    #expect(f.backend.writes.isEmpty)
+    #expect(f.backend.configured.count == 1)
     #expect(f.session.lastPreset == original)
-    f.backend.ignoreWrites = false
-    try await f.selectFromMenu(edited)
+    #expect(f.controller.verifiedPreset == original)
+    #expect(f.backend.retired.isEmpty)
+    try await f.selectFromMenu(edited, rebuild: true)
+    #expect(f.backend.retired == [1])
+    #expect(f.backend.configured.count == 2)
     #expect(f.session.lastPreset == edited)
     f.session.removeCustomResolution(id: "unrelated")
     #expect(f.session.lastPreset == edited)

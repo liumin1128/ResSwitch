@@ -3,7 +3,7 @@ import Foundation
 
 private let arguments = CommandLine.arguments
 private let appVersion =
-    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.24"
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.26"
 
 if arguments.contains("--version") {
     print("ResSwitch \(appVersion)")
@@ -24,7 +24,8 @@ if arguments.contains("--help") || arguments.contains("-h") {
                                        Keep the test display for a while
           ResSwitch --selftest-custom <width> <height> [--1x] [--hold <seconds>]
                                        Create a custom-size test display
-          ResSwitch --selftest-switch  Switch presets, verify modes, test drift recovery, then release
+          ResSwitch --selftest-switch [--hold <seconds>]
+                                       Check one display across modes, optionally pause at 3440×1440
           ResSwitch --identity-report  Print the stable display identity of each preset
           ResSwitch --version          Print version
 
@@ -76,7 +77,7 @@ if arguments.contains("--watch-displays") || arguments.contains("--restore-displ
     }
 }
 
-for command in ["--query-mode", "--set-mode", "--set-alternate-mode"] {
+for command in ["--query-mode", "--probe-mode", "--set-mode", "--set-alternate-mode"] {
     if let index = arguments.firstIndex(of: command) {
         runModeHelper(arguments, at: index)
     }
@@ -235,19 +236,20 @@ private func runSelfTest(preset: Preset, hold: TimeInterval) -> Never {
 
 
 private func runSwitchTest() -> Never {
-    // The first two cover the original built-in switch. The custom 1x sizes
-    // are the exact shapes that regressed before 1.0.18: WindowServer used to
-    // replace their native mode with a scaled default right after the old
-    // display was released.
+    // Exercise both the 1080p-to-ultrawide flicker and the wide-to-HiDPI audio regression.
     let presets: [Preset] = [
         Preset.default,
+        Preset.preset(id: "3440")!,
         Preset.preset(id: "4k")!,
         Preset.custom(width: 1080, height: 900, hiDPI: false)!,
         Preset.custom(width: 3440, height: 1348, hiDPI: false)!,
+        Preset.custom(width: 2880, height: 1800, hiDPI: true)!,
         Preset.default
     ]
-    let controller = VirtualDisplayController.shared
+    let controller = VirtualDisplayController(backend: DisplayBackend(), defaults: .standard,
+                                              additionalPresets: presets)
     var allOK = true
+    var original: DisplayTarget?
 
     func wait(until condition: () -> Bool, timeout: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -261,7 +263,7 @@ private func runSwitchTest() -> Never {
     print("macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
     print("")
 
-    for (index, preset) in presets.enumerated() {
+    for preset in presets {
         print("== Switch to \(preset.name) \(preset.pixelLabel)")
         var finished = false
         var failure: Error?
@@ -290,6 +292,15 @@ private func runSwitchTest() -> Never {
         }
 
         let id = target.id
+        if let original {
+            guard target.id == original.id, target.serial == original.serial else {
+                print("❌ Display identity changed from #\(original.id) to #\(target.id)")
+                allOK = false
+                break
+            }
+        } else {
+            original = target
+        }
         // The controller now waits for mode stability itself. Wait a little
         // longer here and assert that nothing changes after success is
         // reported—this is the part the old test did not check.
@@ -304,6 +315,18 @@ private func runSwitchTest() -> Never {
         }
 
         print("✅ Switched to #\(id) at \(actual) — mode verified after 1.0s")
+        if preset.id == "3440" {
+            let hold = holdArgument(arguments)
+            if hold > 0 {
+                print("… holding Ultrawide for \(Int(hold))s")
+                RunLoop.main.run(until: Date().addingTimeInterval(hold))
+                guard freshMode(target) == actual else {
+                    print("❌ Ultrawide mode drifted during the hold")
+                    allOK = false
+                    break
+                }
+            }
+        }
         print("")
         RunLoop.main.run(until: Date().addingTimeInterval(0.8))
 
@@ -311,7 +334,7 @@ private func runSwitchTest() -> Never {
         // would. ResSwitch must respect that choice instead of reverting it in
         // the background; clicking the active preset again is the explicit
         // request to restore the preset's mode.
-        if index == 3 {
+        if preset.width == 3440 && preset.height == 1348 {
             print("== Inject an alternate mode on display #\(id)")
             guard runTestHelper("--set-alternate-mode", target)?.status == 0 else {
                 print("❌ Could not switch display #\(id) to an alternate mode")
@@ -365,20 +388,19 @@ private func runSwitchTest() -> Never {
             }
             print("✅ Re-selecting the active preset restored the target mode")
 
-            // A correct host mode can still be captured at the old size.
+            // Re-selecting a checked preset must also keep remote audio attached.
             var refreshed: Result<Void, Error>?
             controller.apply(preset) { refreshed = $0 }
             guard wait(until: { refreshed != nil }, timeout: 25),
                   case .success = refreshed,
-                  let replacement = controller.activeTarget,
-                  replacement.id != id, replacement.serial != target.serial,
-                  !DisplayInfo.onlineIDs().contains(id),
-                  freshMode(replacement) == DisplayModeSize(preset) else {
-                print("❌ Could not refresh remote capture at the same resolution")
+                  let unchanged = controller.activeTarget,
+                  unchanged.id == id, unchanged.serial == target.serial,
+                  freshMode(unchanged) == DisplayModeSize(preset) else {
+                print("❌ Re-selecting the same preset changed the display or its mode")
                 allOK = false
                 break
             }
-            print("✅ Replaced #\(id) with #\(replacement.id) at \(preset.pixelLabel)")
+            print("✅ Re-selected \(preset.pixelLabel) without replacing #\(id)")
             print("")
         }
     }
@@ -462,12 +484,23 @@ private func runModeHelper(_ arguments: [String], at index: Int) -> Never {
           CGDisplayIsActive(id) > 0, CGDisplayIsAsleep(id) == 0,
           CGDisplayIsInMirrorSet(id) == 0 else { exit(4) }
 
+    // Only a positively identified writable display can be reconfigured.
+    // Status 1 means this display does not offer the exact requested mode.
+    if command == "--probe-mode" {
+        guard arguments.count == index + 7, let current else { exit(2) }
+        print("\(current.width) \(current.height) \(current.pixelWidth) \(current.pixelHeight)")
+        exit(modes.contains { DisplayModeSize($0) == requested } ? 0 : 1)
+    }
+
     let target: CGDisplayMode?
     if command == "--set-alternate-mode" {
-        // Test-only injection, preferring the old half-resolution fallback.
+        // Test-only injection. Prefer the old half-resolution fallback, then
+        // a normal desktop over the largest (potentially 8K) backing buffer.
         let others = modes.filter { DisplayModeSize($0) != requested }
         target = others.first {
             $0.pixelWidth == requested.pixelWidth / 2 && $0.pixelHeight == requested.pixelHeight / 2
+        } ?? others.first {
+            DisplayModeSize($0) == DisplayModeSize(Preset.default)
         } ?? others.max {
             ($0.pixelWidth, $0.pixelHeight) < ($1.pixelWidth, $1.pixelHeight)
         }

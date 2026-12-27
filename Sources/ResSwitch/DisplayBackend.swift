@@ -17,6 +17,13 @@ struct DisplayTarget {
     let preset: Preset
 }
 
+/// The exact mode before a switch can be a manual choice in System Settings.
+/// Read it and the list of available modes in the same fresh process.
+struct ModeProbe {
+    let current: DisplayModeSize
+    let supportsRequested: Bool
+}
+
 /// Isolates the WindowServer operations so the switch can also be exercised
 /// without changing the only screen of a remotely controlled Mac.
 class DisplayBackend {
@@ -26,7 +33,8 @@ class DisplayBackend {
 
     func cancelModeHelpers(queriesOnly: Bool = false) {
         for process in helpers.values where process.isRunning {
-            if !queriesOnly || process.arguments?.first == "--query-mode" { process.terminate() }
+            if !queriesOnly || process.arguments?.first == "--query-mode" ||
+                process.arguments?.first == "--probe-mode" { process.terminate() }
         }
     }
 
@@ -62,8 +70,17 @@ class DisplayBackend {
         }
     }
 
-    func setMode(_ target: DisplayTarget, completion: @escaping (Bool) -> Void) {
-        runHelper("--set-mode", target: target, timeout: 4) { status, _ in
+    func probe(_ target: DisplayTarget, completion: @escaping (ModeProbe?) -> Void) {
+        runHelper("--probe-mode", target: target, timeout: 2) { status, output in
+            guard status == 0 || status == 1, let current = DisplayModeSize(output) else {
+                return completion(nil)
+            }
+            completion(ModeProbe(current: current, supportsRequested: status == 0))
+        }
+    }
+
+    func setMode(_ target: DisplayTarget, to mode: DisplayModeSize, completion: @escaping (Bool) -> Void) {
+        runHelper("--set-mode", target: target, mode: mode, timeout: 4) { status, _ in
             completion(status == 0)
         }
     }
@@ -71,19 +88,20 @@ class DisplayBackend {
     func runHelper(
         _ command: String,
         target: DisplayTarget,
+        mode: DisplayModeSize? = nil,
         timeout: TimeInterval,
         completion: @escaping (Int32, String) -> Void
     ) {
         guard let executable = Bundle.main.executableURL else {
             return completion(-1, "")
         }
-        let preset = target.preset
+        let size = mode ?? DisplayModeSize(target.preset)
         let helper = Process()
         let identifier = ObjectIdentifier(helper)
         helper.executableURL = executable
         helper.arguments = [
-            command, "\(target.id)", "\(preset.logicalWidth)", "\(preset.logicalHeight)",
-            "\(preset.width)", "\(preset.height)", "\(target.serial)"
+            command, "\(target.id)", "\(size.width)", "\(size.height)",
+            "\(size.pixelWidth)", "\(size.pixelHeight)", "\(target.serial)"
         ]
         let output = Pipe()
         helper.standardOutput = output

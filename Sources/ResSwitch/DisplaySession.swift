@@ -32,8 +32,8 @@ struct DisplaySession {
         }
     }
 
-    func apply(_ preset: Preset, completion: @escaping VirtualDisplayController.Completion) {
-        controller.apply(preset, captureLayout: true) { result in
+    func apply(_ preset: Preset, rebuild: Bool = false, completion: @escaping VirtualDisplayController.Completion) {
+        controller.apply(preset, captureLayout: true, rebuild: rebuild) { result in
             if case .success = result, let target = controller.activeTarget {
                 DisplayIdentity.remember(target.serial, for: preset, defaults: defaults)
                 remember(preset)

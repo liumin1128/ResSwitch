@@ -14,13 +14,17 @@
 
 > A tiny macOS menu bar utility for switching virtual display resolutions — 1080p to 5K, named custom sizes, HiDPI.
 >
-> **1.0.24** 限制虚拟显示器的身份数量，退出时核对原来的主屏和排列。自定义名称保留在菜单中，远程端统一选择 `ResSwitch · Custom`。
+> **1.0.26** 修复 UU 远程切换分辨率后持续闪烁，改善 3440×1440 超宽屏启动时四周留黑的问题。推荐以控制端的实际分辨率启动虚拟屏。
+>
+> 1.0.25 起在同一块虚拟屏上切换分辨率和 HiDPI，避免释放旧屏导致 UU 远程失声。远程端统一选择 `ResSwitch`。已断开的音频采集需要重连 UU。
+>
+> 1.0.24 限制虚拟显示器的身份数量，退出时核对原来的主屏和排列。
 >
 > 1.0.23 新增 [仅保留虚拟屏](#仅保留虚拟屏)。开启后可从菜单或用快捷键恢复物理屏。
 >
 > 1.0.22 新增 `Launch at Login`。登录自启或手动打开时，默认恢复上次成功应用的分辨率和 HiDPI 设置。
 >
-> 1.0.20 修复了 UU 远程切换后可能出现的模糊和黑边。新屏上线时和旧屏释放后都会核对实际尺寸。若 macOS 已显示正确分辨率，UU 仍有黑边或发糊，再点一次已勾选的预设可重建虚拟屏。详见 [CHANGELOG](CHANGELOG.md)。
+> 版本历史见 [CHANGELOG](CHANGELOG.md)。
 
 ## 为什么用它
 
@@ -71,7 +75,7 @@ ResSwitch 创建一块虚拟显示器，按客户端需要的像素工作，用�
 
 4K / 5K 的 1× 变体也可以保存为自定义分辨率（例如 `4K 1× · 3840×2160 · 不勾 HiDPI`）。4K HiDPI 还可以在「系统设置 › 显示器」里调整为 1680×945、1600×900、1440×810、1280×720 等 HiDPI 观感尺寸。
 
-> 切换通常需要 3–5 秒。若检测到会影响采集的错误像素尺寸，ResSwitch 最多再重建一次，耗时会增加。菜单在验证期间显示 `Switching…`。
+> 菜单在验证期间显示 `Switching…`。原地切换失败时，应用会尝试恢复之前的实际分辨率和缩放。只有手动确认重建才会更换屏幕。
 
 > 要让远程画面点对点铺满，请按控制端实际可用的画面区域填写像素宽高，并让远程工具使用相同的采集和输出尺寸。
 
@@ -100,12 +104,12 @@ App 使用 ad-hoc 签名，没有经过 Apple 公证。首次打开若提示“�
 2. 点图标，选择内置预设；或打开 `Custom Resolutions` 二级菜单，点击已保存的自定义分辨率。2880×1800 的 15 英寸 MacBook Pro 客户端先在自定义里保存 `2880×1800 + HiDPI`。
 3. 点 `New Custom Resolution…` 可新建：填写名称、客户端像素宽高，按需勾选 `HiDPI (2×)`。
 4. 等待约 3–5 秒，虚拟屏创建完成且目标模式稳定后，当前预设或自定义分辨率打勾。
-5. 选择其他预设即可切换。如果状态显示 `Changed`，点原预设可原地恢复。再点已打勾的预设会用同一尺寸重建虚拟屏，远程画面可能短暂闪烁。用 `Edit Custom Resolution` / `Remove Custom Resolution` 修改或删除保存项，点 `Close Virtual Display` 释放虚拟屏。
+5. 选择其他预设即可原地切换。如果状态显示 `Changed`，点原预设可恢复目标模式。重选已打勾的预设会再次核对分辨率。用 `Edit Custom Resolution` / `Remove Custom Resolution` 修改或删除保存项，点 `Close Virtual Display` 释放虚拟屏。
 6. 如果虚拟屏是当前唯一的屏幕，关闭或退出前会先弹出确认。
 
 ### 仅保留虚拟屏
 
-1. 选好分辨率，等菜单打勾。在远程工具中切到 `ResSwitch · …`，确认能看到并操作这块桌面。
+1. 选好分辨率，等菜单打勾。在远程工具中切到 `ResSwitch`，确认能看到并操作这块桌面。
 2. 选择 `Virtual Display Only…`，记下提示中的恢复快捷键，点 `Turn Off Displays`。macOS 会暂时停用当前在线的内建屏和外接物理屏。显示器可能进入待机，电源状态由硬件决定。
 3. 在 ResSwitch 虚拟屏上点 `Keep Off`。**15 秒内没有确认，应用会尝试恢复物理屏**。切换预设可以继续使用此模式。
 4. 在断开远程连接前，点 `Restore Physical Displays` 或按 **⌃⌥⌘9**（Control + Option + Command + 9）。如果组合键被占用，应用会尝试 **⌃⌥⌘0**，以提示和菜单显示为准。
@@ -151,6 +155,7 @@ Custom Resolutions  ▸
     Remove Custom Resolution ▸
 ────────────────────────
 Virtual Display Only…
+Rebuild Virtual Display…
 Close Virtual Display
 ────────────────────────
 Launch at Login
@@ -179,27 +184,22 @@ Quit ResSwitch
 - 菜单标题只显示 `名称 · 像素宽高 · HiDPI`（2×）或 `名称 · 像素宽高`（1×），不再显示 `2× → 1440×900` 这类逻辑尺寸；
 - 名称不能为空、最长 40 个字符，且不能与已有自定义分辨率重名；
 - 自定义项保存在偏好设置中。删除后该项不会在下次启动时恢复，当前虚拟屏会保持开启。
-- 新建或编辑保存后会立即应用该分辨率；之后在菜单里点击该项可再次切换；
+- 新建或编辑保存后会尝试应用该分辨率。如果当前屏幕没有对应的模式，应用会先询问是否重建。取消后原画面保持不变，保存项仍可在下次创建虚拟屏时载入。
 - 每个自定义项自己保存 1×/HiDPI，应用时严格按该项；没有全局 `Scale` 开关。同一尺寸的另一种模式需要再建一个自定义项；
-- 适合带鱼屏、竖屏或远程端特殊分辨率；远程端选择 `ResSwitch · Custom` 即可。
+- 适合带鱼屏、竖屏或远程端特殊分辨率。
 
 ## 配合远程工具
 
-ResSwitch 创建的是标准 macOS 虚拟显示器。远程工具（如 UU 远程、Sunshine、Moonlight）只要支持多显示器，就能在它的显示器列表里看到：
+在 UU 远程、Sunshine 或 Moonlight 的显示器列表里选择 `ResSwitch`。当前尺寸以菜单勾选项为准。切换时保留同一块虚拟屏，窗口仍可能随桌面尺寸调整。
 
-```text
-ResSwitch · 1080p
-ResSwitch · 4K
-ResSwitch · Custom
-```
-
-在远程端选择对应的虚拟屏即可。若远程工具自己也会维护虚拟屏，创建或切换时画面可能闪一下、短暂重连，属于正常现象。
+**UU 有画面但没有声音**时，确认控制端启用了「播放被控端声音」。如果之前已释放过 UU 采集所用的虚拟屏，请保持新屏在线，断开并重新连接 UU。ResSwitch 无法直接重新启动 UU 的音频采集。
 
 **UU 远程的黑边或模糊**可以按下面的顺序排查。
 
 1. 核对控制端画面区域和虚拟屏的宽高比。比如 3440×1348 和 3440×1440 高度不同，等比显示可能留边。窗口模式还要扣掉标题栏和工具栏占用的空间。
-2. 查看菜单状态。显示 `Changed` 时点原预设，恢复系统分辨率。已有勾选时再点同一项，刷新远程采集。
-3. 如果远程工具限制了输出分辨率或仍在使用其他显示器，选择对应的 `ResSwitch · …` 屏幕，并检查画质、分辨率和缩放设置。只有这一块屏时，请勿直接关闭或退出 ResSwitch。
+2. 查看菜单状态。显示 `Changed` 时点原预设，恢复系统分辨率。检查远程工具是否选中了 `ResSwitch`，以及画质、输出尺寸和缩放设置。
+3. 如果 UU 开始采集时是 1080p，切换到 3440×1440 后仍可能沿用旧画幅。保持 `Ultrawide · 3440×1440` 已勾选，重连 UU。下次启动 ResSwitch 会自动恢复该预设。
+4. 重连后仍卡在旧尺寸时，可手动选 `Rebuild Virtual Display…`。它会释放旧屏，可能需要重连 UU 才能恢复音频。只有这一块屏时，请勿直接关闭或退出 ResSwitch。
 
 完整的远程使用说明、常见问题和技术细节见 **[docs/DETAILS.md](docs/DETAILS.md)**。
 
@@ -212,11 +212,11 @@ ResSwitch · Custom
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest 4k
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800
 ./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-custom 2880 1800 --1x
-./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-switch
+./ResSwitch.app/Contents/MacOS/ResSwitch --selftest-switch --hold 30
 ./ResSwitch.app/Contents/MacOS/ResSwitch --identity-report
 ```
 
-`--list` 与 `--identity-report` 只读，不会创建虚拟屏；`--selftest` / `--selftest-custom` 会短暂创建一块测试屏，然后自动释放；`--selftest-switch` 会连续切换 1080p → 4K → 1080×900 1× → 3440×1348 1× → 1080p，确认每次释放旧屏后模式仍然正确，再注入一次手动模式切换，确认不会被自动覆盖，并验证原地恢复和同尺寸重建。自检会改变显示拓扑，运行前请保存工作并准备备用显示通道。`--selftest-custom` 默认在尺寸支持时使用 2×，加 `--1x` 可测试点对点模式。
+`--list` 与 `--identity-report` 是只读操作。自检会创建临时屏幕，运行前请保存工作并准备备用显示通道。`--selftest-switch` 在同一块测试屏上切换内置和自定义模式，加入 `--hold 30` 会在 1080p 切到 3440×1440 后停留 30 秒。它校验显示器 ID、序列号、逻辑点和像素，并检查手动缩放和重复点击。详细步骤见 [诊断命令](docs/DETAILS.md#诊断命令)。
 
 ## 构建
 
@@ -230,8 +230,8 @@ ResSwitch · Custom
 
 ```text
 dist/ResSwitch.app
-dist/ResSwitch-1.0.24.zip
-dist/ResSwitch-1.0.24.zip.sha256
+dist/ResSwitch-1.0.26.zip
+dist/ResSwitch-1.0.26.zip.sha256
 ```
 
 运行不改变显示拓扑的自动测试需要带 Swift Testing 的工具链（Swift 6+）。
@@ -243,11 +243,11 @@ swift test
 ## 已知限制
 
 - 虚拟屏和物理屏开关依赖 macOS 私有接口，未来系统更新可能失效。首次试用前请保存工作，并准备备用连接。
-- 切换是“新建目标屏 → 等待稳定 → 释放旧屏”，会有一次显示拓扑变化；
+- 原地修改模式依赖系统支持。手动重建、关闭屏幕或退出时会释放显示器，远程连接可能中断。
 - 切换期间菜单会暂时锁定，新的切换请求会被拒绝。
 - 4K / 5K 的 1× 变体需要用自定义分辨率保存，内置预设不再提供全局 1× 切换；
 - 宽度 ≥3840 的自定义 1× 在能够精确提供 2× 模式时，会先使用完整像素的帧缓冲，再切到目标 1× 桌面。奇数尺寸或高度低于 1440 的大屏仍可能以低分辨率启动。
-- ResSwitch 无法控制第三方编码器的输出、压缩和客户端缩放。若虚拟屏已离线，请重选预设。
+- ResSwitch 无法控制第三方编码器的输出、压缩和客户端缩放。若虚拟屏已离线，请确认有备用显示通道，再尝试手动重建。
 - **无头部署风险**：如果这台 Mac 没有物理屏，ResSwitch 的虚拟屏就是唯一屏幕。退出/关闭后系统将没有画面，请确保有物理屏、远程工具自身虚拟屏或 SSH 等恢复手段。
 
 更多限制和设计说明见 [docs/DETAILS.md](docs/DETAILS.md)；版本历史见 [CHANGELOG.md](CHANGELOG.md)。

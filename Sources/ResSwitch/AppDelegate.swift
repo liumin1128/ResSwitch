@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var physicalMenuItem: NSMenuItem!
     private var restoreShortcut: DisplayRestoreShortcut?
     private var keepAlert: NSAlert?
+    private var rebuildMenuItem: NSMenuItem!
     private var closeMenuItem: NSMenuItem!
     private var loginMenuItem: NSMenuItem!
     private var quitItem: NSMenuItem!
@@ -190,6 +191,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         physicalMenuItem.keyEquivalentModifierMask = [.control, .option, .command]
         menu.addItem(physicalMenuItem)
 
+        rebuildMenuItem = NSMenuItem(
+            title: "Rebuild Virtual Display…",
+            action: #selector(rebuildVirtualDisplay),
+            keyEquivalent: ""
+        )
+        rebuildMenuItem.target = self
+        rebuildMenuItem.toolTip = "For black borders, reconnect the remote session first. Rebuilding can interrupt audio."
+        menu.addItem(rebuildMenuItem)
+
         closeMenuItem = NSMenuItem(
             title: "Close Virtual Display",
             action: #selector(closeVirtualDisplay),
@@ -258,9 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let description = preset.usesHiDPI
                 ? "HiDPI: looks like \(preset.logicalWidth)×\(preset.logicalHeight), \(preset.pixelLabel) framebuffer"
                 : "1× point-perfect: \(preset.pixelLabel)"
-            item.toolTip = item.state == .on
-                ? description + "\nSelect again to refresh remote capture by replacing the virtual display."
-                : description
+            item.toolTip = description
             item.isEnabled = !locked
         }
 
@@ -274,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         physicalMenuItem.toolTip = restoring
             ? "Turn the physical displays back on without closing the virtual display."
             : blocker?.errorDescription ?? "Turn off built-in and external displays for this session."
+        rebuildMenuItem.isEnabled = !locked && controller.activePreset != nil
         closeMenuItem.isEnabled = !locked && controller.canClose
 
         if let button = statusItem.button {
@@ -299,7 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.isEnabled = !locked
             if let selected = controller.verifiedPreset, selected == Preset.custom(definition: definition) {
                 item.state = .on
-                item.toolTip = "Select again to refresh remote capture by replacing the virtual display."
+                item.toolTip = "Select again to check the resolution on this display."
             }
             customResolutionsMenu.addItem(item)
         }
@@ -484,9 +493,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyPreset(preset)
     }
 
-    private func applyPreset(_ preset: Preset, restoring: Bool = false) {
+    @objc private func rebuildVirtualDisplay() {
+        guard let preset = controller.activePreset else { return }
+        confirmRebuild(preset)
+    }
+
+    private func confirmRebuild(_ preset: Preset, after error: Error? = nil) {
+        guard !controller.isTerminating, !controller.isBusy else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = error?.localizedDescription ?? "Rebuild the virtual display?"
+        let tip = error == nil
+            ? "If the video has black borders, try reconnecting UU Remote with this display active first.\n\n"
+            : ""
+        alert.informativeText = tip + "Replacing the display at \(preset.pixelLabel) may interrupt remote video and audio. " +
+            "You may need to reconnect UU Remote to restore sound."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Rebuild Display")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        applyPreset(preset, rebuild: true)
+    }
+
+    private func applyPreset(_ preset: Preset, restoring: Bool = false, rebuild: Bool = false) {
         restoreError = nil
-        session.apply(preset) { [weak self] result in
+        session.apply(preset, rebuild: rebuild) { [weak self] result in
             guard let self, case .failure(let error) = result, !self.controller.isTerminating else { return }
             if restoring {
                 // Avoid a modal alert or stealing focus during login.
@@ -495,6 +526,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.restoreError = "Couldn’t restore \(preset.pixelLabel) · Select a preset to retry"
                     self.refreshMenu()
                 }
+            } else if (error as? VirtualDisplayError) == .switchReverted ||
+                        (error as? VirtualDisplayError) == .modeUnavailable {
+                self.confirmRebuild(preset, after: error)
             } else {
                 self.present(error: error)
             }

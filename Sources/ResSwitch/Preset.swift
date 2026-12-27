@@ -85,35 +85,19 @@ struct Preset: Identifiable, Hashable {
 
     var isCustom: Bool { customKey != nil || id == Self.customID }
 
-    // macOS uses the descriptor name in ICC filenames. Renaming or
-    // resizing a saved item should not create a new system profile.
-    var displayName: String { isCustom ? "ResSwitch · Custom" : "ResSwitch · \(name)" }
+    // The system name is fixed at creation even after the mode changes.
+    // Keep the resolution and custom labels in the menu, not in the EDID.
+    var displayName: String { "ResSwitch" }
 
-    /// Most 1× panels start at their native mode at 110 PPI. When
-    /// advertising HiDPI, keep half-size logical points above the activation
-    /// floor. A minimum area of 200 cm² avoids a macOS 26 detection quirk.
+    /// The physical panel size cannot change later. Bound each dimension so
+    /// even the smallest supported desktop stays above the ~72 dpi floor
+    /// after switching from a large ultrawide or portrait preset.
     func sizeInMillimeters() -> CGSize {
         let ppi = advertisesHiDPI ? hiDPIPixelsPerInch : pointPerfectPixelsPerInch
-        var w = Double(width) / ppi * 25.4
-        var h = Double(height) / ppi * 25.4
-
-        // For large 1× sizes that cannot advertise an exact 2× mode,
-        // keep the scaled startup mode above the activation density floor.
-        if !advertisesHiDPI, width >= 3840 {
-            let maxOneXPanelWidthMM = 600.0
-            if w > maxOneXPanelWidthMM {
-                h *= maxOneXPanelWidthMM / w
-                w = maxOneXPanelWidthMM
-            }
-        }
-
-        let areaCM2 = (w / 10.0) * (h / 10.0)
-        if areaCM2 < 200.0, areaCM2 > 0 {
-            let factor = sqrt(200.0 / areaCM2)
-            w *= factor
-            h *= factor
-        }
-        return CGSize(width: w, height: h)
+        return CGSize(
+            width: min(Double(width) / ppi, Double(CustomResolution.minimumWidth) / 76) * 25.4,
+            height: min(Double(height) / ppi, Double(CustomResolution.minimumHeight) / 76) * 25.4
+        )
     }
 
     static let all: [Preset] = [

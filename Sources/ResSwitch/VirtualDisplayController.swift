@@ -8,6 +8,9 @@ enum VirtualDisplayError: LocalizedError {
     case applyFailed
     case notOnline
     case modeNotApplied
+    case modeUnavailable
+    case switchReverted
+    case rollbackFailed
     case lastDisplay
     case terminating
 
@@ -23,6 +26,12 @@ enum VirtualDisplayError: LocalizedError {
             return "Virtual display didn't come online"
         case .modeNotApplied:
             return "Resolution didn't apply"
+        case .modeUnavailable:
+            return "This resolution isn’t available on the current display."
+        case .switchReverted:
+            return "Couldn’t switch resolutions. Your previous mode was restored."
+        case .rollbackFailed:
+            return "Couldn’t verify the previous resolution"
         case .lastDisplay:
             return "This is the only display"
         case .terminating:
@@ -40,6 +49,12 @@ enum VirtualDisplayError: LocalizedError {
             return "Try again. Restart the Mac if it keeps failing."
         case .modeNotApplied:
             return "Set any screen-sharing or virtual display app to the same resolution, then try again."
+        case .modeUnavailable:
+            return "Keep this display or rebuild it to load the new resolution."
+        case .switchReverted:
+            return "You can keep using this display or rebuild it at the requested resolution."
+        case .rollbackFailed:
+            return "The original display is still reserved. Check the display settings before trying again."
         case .lastDisplay:
             return "Connect a display first."
         case .terminating:
@@ -48,7 +63,8 @@ enum VirtualDisplayError: LocalizedError {
     }
 }
 
-/// A replacement is prepared while the previous display is still usable.
+/// Preset changes keep the device alive. Only an explicit rebuild prepares
+/// a replacement while the previous display is still usable.
 /// Only the active, provisioning and pending records retain display devices.
 /// Verification callbacks capture just DisplayTarget so they cannot defer
 /// teardown until after the post-retirement mode check.
@@ -57,7 +73,7 @@ final class VirtualDisplayController {
 
     private struct Screen {
         let device: VirtualDisplayDevice
-        let target: DisplayTarget
+        var target: DisplayTarget
         let bornAt: TimeInterval
         var id: CGDirectDisplayID { target.id }
     }
@@ -75,9 +91,10 @@ final class VirtualDisplayController {
         return physical.hasPhysicalDisplay ? nil : .noPhysicalDisplays
     }
     private let defaults: UserDefaults
+    private let additionalPresets: [Preset]
     private let minimumLifetime: TimeInterval
     private let modeStabilityWindow: TimeInterval
-    private let modeRecoveryTimeout: TimeInterval = 6
+    private let modeRecoveryTimeout: TimeInterval
     private let maxModeApplyAttempts = 3
 
     private var active: Screen?
@@ -132,13 +149,17 @@ final class VirtualDisplayController {
         defaults: UserDefaults,
         physical: PhysicalDisplays = PhysicalDisplays(),
         minimumLifetime: TimeInterval = 2.5,
-        modeStabilityWindow: TimeInterval = 0.8
+        modeStabilityWindow: TimeInterval = 0.8,
+        modeRecoveryTimeout: TimeInterval = 6,
+        additionalPresets: [Preset] = []
     ) {
         self.backend = backend
         self.defaults = defaults
+        self.additionalPresets = additionalPresets
         self.physical = physical
         self.minimumLifetime = minimumLifetime
         self.modeStabilityWindow = modeStabilityWindow
+        self.modeRecoveryTimeout = modeRecoveryTimeout
     }
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -262,7 +283,10 @@ final class VirtualDisplayController {
 
     typealias Completion = (Result<Void, Error>) -> Void
 
-    func apply(_ preset: Preset, captureLayout: Bool = false, completion: @escaping Completion) {
+    func apply(
+        _ preset: Preset, captureLayout: Bool = false, rebuild: Bool = false,
+        completion: @escaping Completion
+    ) {
         dispatchPrecondition(condition: .onQueue(.main))
         guard !isTerminating else { return completion(.failure(VirtualDisplayError.terminating)) }
         guard !isBusy else { return completion(.failure(VirtualDisplayError.busy)) }
@@ -271,22 +295,71 @@ final class VirtualDisplayController {
         }
         isBusy = true
 
-        if let target = active?.target, target.preset == preset, backend.isOnline(target.id) {
-            backend.readMode(target, fresh: true) { [weak self] mode in
+        guard let previous = activeTarget, !rebuild else {
+            return replaceDisplay(preset, completion: completion)
+        }
+        let target = DisplayTarget(id: previous.id, serial: previous.serial, preset: preset)
+        switchInPlace(from: previous, to: target, completion: completion)
+    }
+
+    /// UU Remote may attach a separate audio stream to the original display.
+    /// Never retire that display on mode changes, including retries and failures.
+    private func switchInPlace(from previous: DisplayTarget, to target: DisplayTarget,
+                               completion: @escaping Completion) {
+        backend.probe(target) { [weak self] probe in
+            guard let self else { return }
+            guard !self.isTerminating else {
+                return self.finish(.failure(VirtualDisplayError.terminating), completion)
+            }
+            guard let probe, let screen = self.active, screen.device.displayID == target.id,
+                  self.backend.isOnline(target.id), !self.backend.isAsleep(target.id) else {
+                self.observedMode = nil
+                return self.finish(.failure(VirtualDisplayError.notOnline), completion)
+            }
+            guard probe.supportsRequested || probe.current == DisplayModeSize(target.preset) else {
+                self.observedMode = probe.current
+                return self.finish(.failure(VirtualDisplayError.modeUnavailable), completion)
+            }
+            self.observedMode = nil
+            self.verify(target, singleWrite: true, timeout: self.modeRecoveryTimeout) { [weak self] result in
                 guard let self else { return }
                 guard !self.isTerminating else {
                     return self.finish(.failure(VirtualDisplayError.terminating), completion)
                 }
-                if mode == DisplayModeSize(preset) {
-                    // The system mode may already be correct while a remote
-                    // encoder is still capturing the original, smaller frame.
-                    self.replaceDisplay(preset, retryAllowed: false, completion: completion)
-                } else {
-                    self.restoreMode(target, completion: completion)
+                guard case .success = result, self.active?.device.displayID == target.id else {
+                    return self.rollBack(previous, mode: probe.current, completion: completion)
                 }
+                self.active?.target = target
+                self.observedMode = DisplayModeSize(target.preset)
+                self.finish(.success(()), completion)
             }
-        } else {
-            replaceDisplay(preset, retryAllowed: true, completion: completion)
+        }
+    }
+
+    /// Restore the user's actual mode, including any manual scale, with
+    /// at most one mode write and no change to the display's advertised list.
+    private func rollBack(_ previous: DisplayTarget, mode: DisplayModeSize,
+                          completion: @escaping Completion) {
+        backend.probe(previous) { [weak self] probe in
+            guard let self else { return }
+            guard !self.isTerminating else {
+                return self.finish(.failure(VirtualDisplayError.terminating), completion)
+            }
+            guard probe != nil, let screen = self.active, screen.device.displayID == previous.id,
+                  self.backend.isOnline(previous.id), !self.backend.isAsleep(previous.id) else {
+                return self.finish(.failure(VirtualDisplayError.rollbackFailed), completion)
+            }
+            self.verify(previous, restoring: mode, singleWrite: true, timeout: self.modeRecoveryTimeout) { [weak self] result in
+                guard let self else { return }
+                guard !self.isTerminating else {
+                    return self.finish(.failure(VirtualDisplayError.terminating), completion)
+                }
+                guard case .success = result else {
+                    return self.finish(.failure(VirtualDisplayError.rollbackFailed), completion)
+                }
+                self.observedMode = mode
+                self.finish(.failure(VirtualDisplayError.switchReverted), completion)
+            }
         }
     }
 
@@ -298,11 +371,11 @@ final class VirtualDisplayController {
             case .success: self.observedMode = DisplayModeSize(target.preset)
             case .failure: self.observedMode = nil
             }
-            self.finish(result.map { _ in () }, completion)
+            self.finish(result, completion)
         }
     }
 
-    private func replaceDisplay(_ preset: Preset, retryAllowed: Bool, completion: @escaping Completion) {
+    private func replaceDisplay(_ preset: Preset, completion: @escaping Completion) {
         let screen: Screen
         do {
             screen = try makeDisplay(preset)
@@ -322,8 +395,8 @@ final class VirtualDisplayController {
                 self.discardFailedScreen(candidate)
                 self.finish(.failure(error), completion)
 
-            case .success(let corrected):
-                self.commit(candidate, corrected: corrected, retryAllowed: retryAllowed, completion: completion)
+            case .success:
+                self.commit(candidate, completion: completion)
             }
         }
     }
@@ -345,7 +418,7 @@ final class VirtualDisplayController {
         observedMode = nil
     }
 
-    private func commit(_ candidate: Screen, corrected: Bool, retryAllowed: Bool, completion: @escaping Completion) {
+    private func commit(_ candidate: Screen, completion: @escaping Completion) {
         let oldID = active?.id
         if let old = active { retire(old) }
         active = candidate
@@ -358,16 +431,8 @@ final class VirtualDisplayController {
             switch result {
             case .failure(let error):
                 self.finish(.failure(error), completion)
-            case .success(let correctedAfterRelease):
+            case .success:
                 self.observedMode = DisplayModeSize(target.preset)
-                let exposedWrongMode = correctedAfterRelease || corrected
-                if retryAllowed && exposedWrongMode {
-                    // UU can keep the initial stream geometry after a mode
-                    // correction. Hand it one new, already verified display.
-                    NSLog("ResSwitch: display #\(target.id) started scaled, refreshing remote capture once")
-                    self.replaceDisplay(target.preset, retryAllowed: false, completion: completion)
-                    return
-                }
                 self.finish(.success(()), completion)
             }
         }
@@ -375,7 +440,9 @@ final class VirtualDisplayController {
 
     private func finish(_ result: Result<Void, Error>, _ completion: Completion) {
         isBusy = false
-        if case .failure = result, physicalState == .virtualOnly {
+        if case .failure(let error) = result, physicalState == .virtualOnly,
+           (error as? VirtualDisplayError) != .switchReverted,
+           (error as? VirtualDisplayError) != .modeUnavailable {
             restorePhysicalDisplays()
         }
         restoreIfIdle()
@@ -623,15 +690,19 @@ final class VirtualDisplayController {
     // MARK: - Creation
 
     private func makeDisplay(_ preset: Preset) throws -> Screen {
+        let saved = CustomResolutionStore.load(defaults: defaults).compactMap(Preset.custom(definition:))
+        let catalog = DisplayModeCatalog(selected: preset, saved: additionalPresets + saved)
         var device: VirtualDisplayDevice?
         var serialUsed: UInt32?
         let reserved = Set(pending.map { $0.target.serial } + [active?.target.serial].compactMap { $0 })
         for serial in DisplayIdentity.serials(for: preset, defaults: defaults) where !reserved.contains(serial) {
             let descriptor = CGVirtualDisplayDescriptor()
             descriptor.name = preset.displayName
-            descriptor.maxPixelsWide = UInt32(preset.width)
-            descriptor.maxPixelsHigh = UInt32(preset.height)
-            descriptor.sizeInMillimeters = preset.sizeInMillimeters()
+            // These bounds are immutable. The actual framebuffer is selected by
+            // the modes below, so a 1080p session can grow without a new ID.
+            descriptor.maxPixelsWide = UInt32(CustomResolution.maximumWidth)
+            descriptor.maxPixelsHigh = UInt32(CustomResolution.maximumHeight)
+            descriptor.sizeInMillimeters = catalog.panelSize
             descriptor.vendorID = DisplayIdentity.vendorID
             descriptor.productID = DisplayIdentity.productID
             descriptor.serialNum = serial
@@ -657,17 +728,7 @@ final class VirtualDisplayController {
         }
 
         let birth = now
-        let settings = CGVirtualDisplaySettings()
-        settings.hiDPI = preset.advertisesHiDPI ? 1 : 0
-        settings.modes = preset.modeSizes.map {
-            CGVirtualDisplayMode(
-                width: UInt32($0.width),
-                height: UInt32($0.height),
-                refreshRate: 60
-            )
-        }
-
-        let configured = display.apply(settings)
+        let configured = display.apply(settings(for: catalog))
         let target = DisplayTarget(id: display.displayID, serial: serialUsed, preset: preset)
         let screen = Screen(device: display, target: target, bornAt: birth)
         guard configured else {
@@ -681,25 +742,32 @@ final class VirtualDisplayController {
         return screen
     }
 
+    private func settings(for catalog: DisplayModeCatalog) -> CGVirtualDisplaySettings {
+        let settings = CGVirtualDisplaySettings()
+        settings.hiDPI = catalog.hiDPI ? 1 : 0
+        settings.modes = catalog.sizes.map {
+            CGVirtualDisplayMode(width: UInt32($0.width), height: UInt32($0.height), refreshRate: 60)
+        }
+        return settings
+    }
+
     // MARK: - Mode verification
 
-    /// Returns whether a wrong framebuffer size was seen, even if corrected.
-    /// A different logical size with the same pixel buffer needs a mode
-    /// change only (e.g. a 4K 1× preset that started at 4K HiDPI).
     /// Only a confirmed mismatch may trigger a write. A failed read does
     /// not justify changing the display or counting the sample as stable.
     private func verify(
         _ target: DisplayTarget,
+        restoring priorMode: DisplayModeSize? = nil,
+        singleWrite: Bool = false,
         readyAt: TimeInterval = 0,
         retiring oldID: CGDirectDisplayID? = nil,
         timeout: TimeInterval,
-        completion: @escaping (Result<Bool, Error>) -> Void
+        completion: @escaping Completion
     ) {
         let deadline = now + timeout
-        let expected = DisplayModeSize(target.preset)
+        let expected = priorMode ?? DisplayModeSize(target.preset)
         var stableSince: TimeInterval?
         var attempts = 0
-        var wrongPixels = false
         var lastMode: DisplayModeSize?
         var firstSample = true
 
@@ -725,7 +793,7 @@ final class VirtualDisplayController {
             }
 
             let finalSample = now >= readyAt && stableSince.map { now - $0 >= modeStabilityWindow } == true
-            backend.readMode(target, fresh: firstSample || finalSample) { [self] mode in
+            backend.readMode(target, fresh: firstSample || finalSample || (singleWrite && attempts > 0)) { [self] mode in
                 firstSample = false
                 guard !isTerminating else { return completion(.failure(VirtualDisplayError.terminating)) }
                 guard now < deadline else { return poll() }
@@ -735,21 +803,20 @@ final class VirtualDisplayController {
                 }
                 lastMode = mode
                 if mode == expected {
-                    if finalSample { return completion(.success(wrongPixels)) }
+                    if finalSample { return completion(.success(())) }
                     if stableSince == nil { stableSince = now }
                     return next(readyAt - now > 1 ? 0.5 : 0.2)
                 }
 
                 stableSince = nil
+                // Wait for a late commit without reissuing the same transaction.
+                if singleWrite && attempts > 0 { return next(0.4) }
                 guard attempts < maxModeApplyAttempts else {
                     return completion(.failure(VirtualDisplayError.modeNotApplied))
                 }
-                if mode.pixelWidth != expected.pixelWidth || mode.pixelHeight != expected.pixelHeight {
-                    wrongPixels = true
-                }
                 attempts += 1
                 NSLog("ResSwitch: #\(target.id) observed \(mode), restoring \(expected) (\(attempts))")
-                backend.setMode(target) { applied in
+                backend.setMode(target, to: expected) { applied in
                     firstSample = true
                     next(applied ? 0.15 : 0.5)
                 }
